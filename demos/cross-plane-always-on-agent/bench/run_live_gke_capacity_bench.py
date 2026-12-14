@@ -61,7 +61,7 @@ MODEL_NAME = os.environ.get("MODEL_NAME", "Qwen/Qwen3-32B")
 
 DEFAULT_VLLM_IPS = [
     ip.strip()
-    for ip in os.environ.get("VLLM_POD_IPS", "10.76.0.6,10.76.3.6").split(",")
+    for ip in os.environ.get("VLLM_POD_IPS", "").split(",")
     if ip.strip()
 ]
 
