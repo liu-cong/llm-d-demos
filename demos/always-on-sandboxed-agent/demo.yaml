@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# Demo Catalog Manifest (Schema v1)
+
+schema_version: 1
+id: always-on-sandboxed-agent
+title: Cloud-Hosted Always-On Sandboxed Agent
+summary: >
+  Open WebUI paired with a thin headless session-router, per-session gVisor
+  sandboxes via Agent Substrate, unmodified coding harnesses (Hermes Agent and
+  OpenCode), automatic idle actor suspend/resume, and self-hosted open-weight
+  models behind llm-d.
+status: experimental
+
+capabilities:
+  - session-aware-routing
+  - precise-prefix-cache-routing
+  - agentic-api
+  - pod-snapshot
+
+modes:
+  simulator:
+    supported: true
+    command: "make -C demos/always-on-sandboxed-agent simulate"
+    port: 8090
+    requirements: "Python 3.10+ with aiohttp (or uv); no Kubernetes cluster required"
+  live:
+    supported: true
+    reference_environment:
+      platform: "GKE 1.32+ with Agent Substrate (ate-api, atenet-router, atenet-egress, gVisor runsc)"
+      accelerators:
+        - "NVIDIA A100-SXM4-40GB GPUs"
+      engines:
+        - "vLLM"
+      model: "Qwen/Qwen3-32B"
+
+links:
+  guides:
+    - https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing
+    - https://github.com/llm-d/llm-d/tree/main/guides/optimized-baseline
+
+maintainers:
+  - liu-cong
