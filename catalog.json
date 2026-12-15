@@ -57,7 +57,7 @@
       "id": "always-on-sandboxed-agent",
       "path": "demos/always-on-sandboxed-agent",
       "title": "Cloud-Hosted Always-On Sandboxed Agent",
-      "summary": "Open WebUI paired with a thin headless session-router, per-session gVisor sandboxes via Agent Substrate, unmodified coding harnesses (Hermes Agent and OpenCode), automatic idle actor suspend/resume, and self-hosted open-weight models behind llm-d.",
+      "summary": "LibreChat (MIT) paired with a thin headless session-router, per-session gVisor sandboxes via Agent Substrate, unmodified coding harnesses (Hermes Agent and OpenCode), automatic idle actor suspend/resume, and self-hosted open-weight models behind llm-d.",
       "status": "experimental",
       "capabilities": [
         "session-aware-routing",

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Headless OpenAI-compatible Session Router for Open WebUI + Agent Substrate + llm-d."""
+"""Headless OpenAI-compatible Session Router for LibreChat + Agent Substrate + llm-d."""
 
 from __future__ import annotations
 
@@ -399,7 +399,7 @@ class SessionRouter:
         return list(ordered)
 
     def _resolve_session_id(self, request: web.Request, payload: dict[str, Any]) -> str:
-        for val in (request.headers.get("X-OpenWebUI-Chat-Id"), request.headers.get(self.config.session_id_header), payload.get("user") if isinstance(payload.get("user"), str) else None):
+        for val in (request.headers.get(self.config.session_id_header), request.headers.get("X-OpenWebUI-Chat-Id"), payload.get("user") if isinstance(payload.get("user"), str) else None):
             if val is not None and str(val).strip():
                 tok = str(val).strip()
                 if not _HEADER_TOKEN_RE.fullmatch(tok):

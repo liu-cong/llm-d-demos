@@ -20,8 +20,8 @@ help: ## Show available commands for this demo
 	@echo "  make verify     Run offline syntax, manifest, license, and unit-test checks"
 	@echo ""
 	@echo "Live Cluster Deployment (Kubernetes + Agent Substrate + llm-d):"
-	@echo "  make deploy     Render and apply Open WebUI + session-router manifests"
-	@echo "  make teardown   Delete Open WebUI + session-router workloads from NAMESPACE"
+	@echo "  make deploy     Render and apply LibreChat + MongoDB + session-router manifests"
+	@echo "  make teardown   Delete LibreChat + MongoDB + session-router workloads from NAMESPACE"
 	@echo "=============================================================================="
 
 simulate: ## Launch the local simulator (no cluster required)
@@ -44,8 +44,8 @@ verify: ## Run offline syntax, manifest, license, and unit-test checks
 	  echo "INFO: aiohttp/pytest not installed in $(PYTHON); skipping async pytest suite (run with 'uv run --with aiohttp --with pytest pytest session-router/test_server.py')."; \
 	fi
 
-deploy: ## Deploy Open WebUI + headless session-router to a live cluster
+deploy: ## Deploy LibreChat + MongoDB + headless session-router to a live cluster
 	./deploy/deploy.sh
 
-teardown: ## Tear down Open WebUI + headless session-router from the target namespace
+teardown: ## Tear down LibreChat + MongoDB + headless session-router from the target namespace
 	./deploy/deploy.sh --teardown

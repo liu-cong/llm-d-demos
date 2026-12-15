@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Idempotent Kubernetes deployment script for Open WebUI + headless session-router.
+# Idempotent Kubernetes deployment script for LibreChat (MIT) + MongoDB + headless session-router.
 # Supports `--dry-run` (offline manifest rendering & check) and `--teardown`.
 set -euo pipefail
 
@@ -15,7 +15,10 @@ GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 IMAGE_REPO="${IMAGE_REPO:-your-registry.example.com/your-project/llmd-demos}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 SESSION_ROUTER_IMAGE="${SESSION_ROUTER_IMAGE:-${IMAGE_REPO}/session-router:${IMAGE_TAG}}"
-OPEN_WEBUI_IMAGE="${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
+LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/danny-avila/librechat:latest}"
+MONGODB_IMAGE="${MONGODB_IMAGE:-mongo:7}"
+LIBRECHAT_DOMAIN_CLIENT="${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:3080}"
+LIBRECHAT_DOMAIN_SERVER="${LIBRECHAT_DOMAIN_SERVER:-http://localhost:3080}"
 
 GATEWAY_ATE_API_ENDPOINT="${GATEWAY_ATE_API_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
@@ -31,12 +34,13 @@ case "${1:-}" in
     ;;
 esac
 
-export SESSION_ROUTER_IMAGE OPEN_WEBUI_IMAGE
+export SESSION_ROUTER_IMAGE LIBRECHAT_IMAGE MONGODB_IMAGE
+export LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 export GATEWAY_ATE_API_ENDPOINT ATENET_ADDR
 export INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
 
-VARS='${SESSION_ROUTER_IMAGE} ${OPEN_WEBUI_IMAGE} ${GATEWAY_ATE_API_ENDPOINT} ${ATENET_ADDR} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}'
-MANIFEST="${SCRIPT_DIR}/open-webui-and-session-router.yaml"
+VARS='${SESSION_ROUTER_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER} ${GATEWAY_ATE_API_ENDPOINT} ${ATENET_ADDR} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}'
+MANIFEST="${SCRIPT_DIR}/librechat-and-session-router.yaml"
 
 render_manifest() {
   local rendered
@@ -68,7 +72,7 @@ if ! command -v kubectl >/dev/null 2>&1; then
 fi
 
 if [[ "${MODE}" == "teardown" ]]; then
-  echo "==> Removing Open WebUI and session-router from namespace ${NAMESPACE}..."
+  echo "==> Removing LibreChat, MongoDB, and session-router from namespace ${NAMESPACE}..."
   render_manifest | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
   exit 0
 fi
@@ -78,13 +82,14 @@ if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Applying Open WebUI + session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
+echo "==> Applying LibreChat + MongoDB + session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
 render_manifest | kubectl -n "${NAMESPACE}" apply -f -
 
 echo "==> Waiting for rollouts in ${NAMESPACE}..."
+kubectl -n "${NAMESPACE}" rollout status deployment/mongodb --timeout=180s
 kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
-kubectl -n "${NAMESPACE}" rollout status deployment/open-webui --timeout=180s
+kubectl -n "${NAMESPACE}" rollout status deployment/librechat --timeout=180s
 
-echo "==> Deployment complete. Expose Open WebUI locally with:"
-echo "    kubectl -n ${NAMESPACE} port-forward svc/open-webui 3000:8080"
-echo "    Open http://localhost:3000"
+echo "==> Deployment complete. Expose LibreChat locally with:"
+echo "    kubectl -n ${NAMESPACE} port-forward svc/librechat 3080:3080"
+echo "    Open http://localhost:3080"

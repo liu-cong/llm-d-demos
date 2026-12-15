@@ -5,7 +5,7 @@ schema_version: 1
 id: always-on-sandboxed-agent
 title: Cloud-Hosted Always-On Sandboxed Agent
 summary: >
-  Open WebUI paired with a thin headless session-router, per-session gVisor
+  LibreChat (MIT) paired with a thin headless session-router, per-session gVisor
   sandboxes via Agent Substrate, unmodified coding harnesses (Hermes Agent and
   OpenCode), automatic idle actor suspend/resume, and self-hosted open-weight
   models behind llm-d.

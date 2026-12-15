@@ -7,31 +7,17 @@
 #   2. session-router/server.py      (:8090) - Headless OpenAI-compatible session router
 #      running with LOCAL_DEMO_MODE=true and IdleSuspender enabled.
 #
-# Optional: pass `--with-webui` to also launch Open WebUI on :3000 via Docker.
+# Connect LibreChat (via librechat.yaml custom endpoint with X-Session-Id) or curl
+# against http://127.0.0.1:${PORT}/v1.
 set -euo pipefail
 
 DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${PORT:-8090}"
 ACTOR_PORT="${ACTOR_PORT:-8087}"
 IDLE_TIMEOUT_SECONDS="${IDLE_TIMEOUT_SECONDS:-60}"
-OPEN_WEBUI_PORT="${OPEN_WEBUI_PORT:-3000}"
-OPEN_WEBUI_IMAGE="${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}"
-START_OPEN_WEBUI="${START_OPEN_WEBUI:-0}"
 
-for arg in "$@"; do
-  case "${arg}" in
-    --with-webui)
-      START_OPEN_WEBUI="1"
-      ;;
-    *)
-      echo "ERROR: unknown argument '${arg}' (supported: --with-webui)" >&2
-      exit 1
-      ;;
-  esac
-done
-
-if [[ "${START_OPEN_WEBUI}" == "1" ]] && ! command -v docker >/dev/null 2>&1; then
-  echo "ERROR: --with-webui requires docker in PATH" >&2
+if [[ $# -gt 0 ]]; then
+  echo "ERROR: unknown argument '${1}' (no extra flags required)" >&2
   exit 1
 fi
 
@@ -50,14 +36,10 @@ fi
 
 TMP_DIR="$(mktemp -d -t always-on-agent-sim-XXXXXX)"
 PIDS=()
-WEBUI_CONTAINER=""
 
 cleanup() {
   local exit_code=$?
   trap - EXIT INT TERM
-  if [[ -n "${WEBUI_CONTAINER}" ]]; then
-    docker rm -f "${WEBUI_CONTAINER}" >/dev/null 2>&1 || true
-  fi
   for pid in "${PIDS[@]:-}"; do
     if [[ -n "${pid}" ]]; then
       pkill -TERM -P "${pid}" 2>/dev/null || true
@@ -106,19 +88,6 @@ IDLE_TIMEOUT_SECONDS="${IDLE_TIMEOUT_SECONDS}" \
 PIDS+=("$!")
 wait_for_http "session-router" "http://127.0.0.1:${PORT}/healthz" "${TMP_DIR}/session_router.log"
 
-if [[ "${START_OPEN_WEBUI}" == "1" ]]; then
-  WEBUI_CONTAINER="always-on-agent-open-webui-$$"
-  echo "==> Starting Open WebUI on :${OPEN_WEBUI_PORT}..."
-  docker run -d --name "${WEBUI_CONTAINER}" --network=host \
-    -e PORT="${OPEN_WEBUI_PORT}" \
-    -e OPENAI_API_BASE_URLS="http://127.0.0.1:${PORT}/v1" \
-    -e OPENAI_API_KEY="local-demo-key" \
-    -e ENABLE_FORWARD_USER_INFO_HEADERS="True" \
-    -e WEBUI_AUTH="False" \
-    "${OPEN_WEBUI_IMAGE}" >"${TMP_DIR}/open_webui.log" 2>&1
-  wait_for_http "open-webui" "http://127.0.0.1:${OPEN_WEBUI_PORT}/health" "${TMP_DIR}/open_webui.log" 160
-fi
-
 echo ""
 echo "====================================================================="
 echo "  Always-On Sandboxed Agent Local Simulator is LIVE (Simulated Mode)"
@@ -127,7 +96,7 @@ echo "  OpenAI API Base   : http://127.0.0.1:${PORT}/v1"
 echo "  Try a streaming turn:"
 echo "    curl -N http://127.0.0.1:${PORT}/v1/chat/completions \\"
 echo "      -H 'Content-Type: application/json' \\"
-echo "      -H 'X-OpenWebUI-Chat-Id: demo-chat-1' \\"
+echo "      -H 'X-Session-Id: demo-chat-1' \\"
 echo "      -d '{\"model\":\"hermes-interactive\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Check repo status\"}]}'"
 echo "  Press Ctrl+C to stop cleanly."
 echo "====================================================================="
