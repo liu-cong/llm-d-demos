@@ -57,7 +57,7 @@
       "id": "cross-plane-always-on-agent",
       "path": "demos/cross-plane-always-on-agent",
       "title": "Cross-Plane Always-On Agent Optimization",
-      "summary": "Cross-plane coordination between Agent Substrate and llm-d (Plane A mid-LLM actor suspend/replay and Plane B mid-tool KV cache offload/prewarm) using xplane, a POC TraceLab latency predictor proxy, and an in-actor retry hook to serve 2x-3x more concurrent coding sessions on fixed hardware.",
+      "summary": "Cross-plane coordination between Agent Substrate and llm-d (Plane A mid-LLM actor suspend/replay and Plane B mid-tool KV cache offload/prewarm) built on the Part 1 LibreChat (MIT) + session-router foundation, using xplane, a POC TraceLab latency predictor proxy, and an in-actor retry hook to serve 2x-3x more concurrent coding sessions on fixed hardware.",
       "status": "experimental",
       "capabilities": [
         "predicted-latency-routing",

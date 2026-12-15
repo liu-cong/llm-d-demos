@@ -8,7 +8,7 @@ Builds directly on the Part 1 cloud-hosted always-on agent foundation (`demos/al
 
 ## Overview
 
-- **Part 1 Foundation:** Starts from the unmodified-harness architecture in `demos/always-on-sandboxed-agent/` (Open WebUI, Agent Substrate gVisor sandboxes, unmodified Hermes Agent / OpenCode harnesses, `llm-d-router` + `vLLM`, and headless `session-router`).
+- **Part 1 Foundation:** Starts from the unmodified-harness architecture in `demos/always-on-sandboxed-agent/` (LibreChat (MIT), Agent Substrate gVisor sandboxes, unmodified Hermes Agent / OpenCode harnesses, `llm-d-router` + `vLLM`, and headless `session-router`).
 - **What Part 2 adds:**
   - **Plane A (Mid-LLM Actor Suspend & Idempotent Replay):** While the LLM generates tokens for 6 to 30 seconds, `xplane` detaches the upstream `vLLM` call, suspends the waiting gVisor sandbox (`0 vCPU / 0 GiB`) via `SuspendActor`, and stores the completed payload keyed by `X-Agent-Call-Id`. Inside the sandbox, a thin transport hook (`actor-shim/cpo_retry_hook.py`) transparently catches the `tunnel.Deactivate()` disconnect or `503 X-CPO-Suspended: true` and replays against `xplane` with zero duplicate LLM calls.
   - **Plane B (Mid-Tool KV Cache Offload & Prewarm):** While the sandbox runs long shell or test commands, `router-plugin/` predicts tool latency (`ResponseComplete`) and coordinates KV cache archive and proactive prewarm with `llm-d-router` and `vLLM` `OffloadingConnector`.
@@ -86,7 +86,7 @@ The live manifests in `deploy/` and benchmark runner in `bench/` target a Kubern
 # Preview all rendered Kubernetes manifests offline
 ./deploy/deploy.sh --dry-run
 
-# Deploy router-predictor-proxy, xplane CPO, session-router, and Open WebUI
+# Deploy router-predictor-proxy, xplane CPO, session-router, MongoDB, and LibreChat (MIT)
 export IMAGE_REPO="your-registry.example.com/your-project/llmd-demos"
 export NAMESPACE="llm-d-agent-substrate"
 make -C demos/cross-plane-always-on-agent deploy
@@ -103,7 +103,7 @@ Import `deploy/observability/grafana-cross-plane-dashboard.json` into Grafana fo
 
 ## Architecture
 
-1. **Part 1 Interactive Front Door (`demos/always-on-sandboxed-agent/`):** Open WebUI (`open-webui`) + headless `session-router` + Agent Substrate SPIFFE mTLS ingress and `IdleSuspender`.
+1. **Part 1 Interactive Front Door (`demos/always-on-sandboxed-agent/`):** LibreChat (MIT, `librechat` + `mongodb` + `librechat-config` forwarding `X-Session-Id: {{LIBRECHAT_BODY_CONVERSATIONID}}`) + headless `session-router` + Agent Substrate SPIFFE mTLS ingress and `IdleSuspender`.
 2. **Router Predictor Proxy (`router-plugin/`):** Standalone Go proxy implementing `llm-d-router`-shaped `PreRequest` (`E[T_llm]`) and `ResponseComplete` (`E[T_tool]`) hooks plus `vLLM` KV offload gating and proactive `max_tokens=1` prewarm. (POC-only empirical TraceLab lookup table; production online prediction is follow-up work.)
 3. **Shared Cross-Plane Orchestrator (`xplane`, `deploy/02-cpo.yaml`):** Runs Topology 1 (`--in-actor-replay=true`) with a bounded single-flight replay store keyed by `X-Agent-Call-Id`, coordinating Plane A `SuspendActor`/`ResumeActor` and Plane B `SessionControlAPI` archive/prefetch.
 4. **In-Actor Retry Hook (`actor-shim/cpo_retry_hook.py`):** Thin `httpx`/`aiohttp` transport wrapper inside unmodified coding harnesses that stamps deterministic `X-Agent-Call-Id` headers and replays transparently after mid-LLM suspend disconnects or `503 X-CPO-Suspended: true`.

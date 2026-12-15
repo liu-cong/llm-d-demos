@@ -21,7 +21,7 @@ help: ## Show available commands for this demo
 	@echo "  make verify     Run Go race tests, Python compile, manifest, JSON & SPDX checks"
 	@echo ""
 	@echo "Live Cluster Deployment & Capacity Benchmarks:"
-	@echo "  make deploy     Render and apply router-predictor-proxy, xplane CPO, and Open WebUI"
+	@echo "  make deploy     Render and apply router-predictor-proxy, xplane CPO, and LibreChat"
 	@echo "  make benchmark  Run live fixed-capacity sweep (bench/run_live_gke_capacity_bench.py)"
 	@echo "  make teardown   Delete cross-plane demo workloads from NAMESPACE"
 	@echo "=============================================================================="
@@ -59,7 +59,7 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  echo "INFO: aiohttp/httpx/pytest not installed in $(PYTHON); skipping Python async pytest suite (run with 'uv run --with aiohttp --with httpx --with pytest pytest actor-shim/test_cpo_retry_hook.py')."; \
 	fi
 
-deploy: ## Deploy cross-plane stack (router-predictor-proxy + xplane CPO + Open WebUI)
+deploy: ## Deploy cross-plane stack (router-predictor-proxy + xplane CPO + LibreChat)
 	./deploy/deploy.sh
 
 teardown: ## Remove cross-plane demo workloads from NAMESPACE
