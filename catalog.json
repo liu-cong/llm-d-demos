@@ -69,10 +69,7 @@
       ],
       "modes": {
         "simulator": {
-          "supported": true,
-          "command": "make -C demos/cross-plane-always-on-agent simulate",
-          "port": 8086,
-          "requirements": "Go 1.22+ (no Kubernetes cluster required; optionally set XPLANE_BIN for full xplane CPO loop)"
+          "supported": false
         },
         "live": {
           "supported": true,
