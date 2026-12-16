@@ -2,7 +2,7 @@
 
 > **Status:** Experimental | **Capabilities:** `predicted-latency-routing`, `precise-prefix-cache-routing`, `tiered-prefix-cache`, `session-aware-routing`, `agentic-api`, `pod-snapshot` | **Modes:** Live Cluster (Reference Environment)
 
-Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite layered directly on top of **`demos/disaggregated-coding-agent/`** (Topology 2 Part 1). Using `xplane` in-band HTTP `202` headers and callbacks (`O1`-`O4`), this delta demo coordinates Agent Substrate gVisor sandboxes and `llm-d` (`vLLM` + `llm-d-async:v1.1.0`) to triple concurrent session density (**4 -> 12 sessions** on a fixed 4-slot gVisor pool), multiply user throughput by **4.91x to 5.15x**, slash actor wake wait by **93%** at 1x-2x load, and raise `vLLM` prefix cache hit rate up to **85.0%**.
+Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite layered on top of **`demos/disaggregated-coding-agent/`** (Topology 2 Part 1). Using `xplane` in-band HTTP `202` headers and callbacks (`O1`-`O4`), it coordinates Agent Substrate gVisor sandboxes and `llm-d` (`vLLM` + `llm-d-async:v1.1.0`) to triple concurrent session density (**4 -> 12 sessions** on a fixed 4-slot gVisor pool), multiply user throughput by **4.91x to 5.15x**, and slash actor wake wait by **93%** at 1x-2x load. `O4` verifies the cross-plane KV offload/prefetch control path (**12/24/37** prefetches across `N=4/8/12`, **0** errors); at `N<=12` on `8x A100`, GPU HBM does not evict (`kv_offload_cpu_to_gpu_bytes == 0`), so real DRAM-reload gains require KV pressure exceeding GPU HBM.
 
 ![Live GKE Topology 2 Fixed-Capacity Sweep](docs/images/live_gke_topo2_capacity_sweep.png)
 
@@ -53,11 +53,16 @@ make -C demos/cross-plane-disaggregated-agent deploy
 ./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --skip-base
 
 # Run the live 12-cell fixed-capacity benchmark inside bench-driver
+POD=$(kubectl -n "${NAMESPACE}" get pod -l app=bench-driver -o jsonpath='{.items[0].metadata.name}')
 kubectl -n "${NAMESPACE}" cp demos/cross-plane-disaggregated-agent/bench/run_live_gke_topo2_bench.py \
-  deploy/bench-driver:/tmp/run_live_gke_topo2_bench.py
-kubectl -n "${NAMESPACE}" exec deploy/bench-driver -- \
-  python3 /tmp/run_live_gke_topo2_bench.py --output /tmp/live_gke_topo2_results.json
+  "${POD}:/tmp/run_live_gke_topo2_bench.py"
+kubectl -n "${NAMESPACE}" exec "${POD}" -- \
+  python3 /tmp/run_live_gke_topo2_bench.py \
+  --vllm-ips "<vllm-pod-ip-1>,<vllm-pod-ip-2>" \
+  --output /tmp/live_gke_topo2_results.json
 ```
+
+> **Note:** Set `KUBECTL_ATE_BIN` in the `bench-driver` environment (default `/tmp/kubectl-ate`) if `kubectl-ate` is installed at a different path inside the pod.
 
 ### Measured 12-Cell Fixed-Capacity Results (`bench/results/live_gke_topo2_results.json`)
 
@@ -77,6 +82,8 @@ Evaluated on a fixed 4-slot `topo2-gvisor-pool` (`peak_running_actors == 4` and 
 | 12 | `o1_suspend` | **12/12** | **36/36** | **34.66** | **13,924.2** | 107.44 | 202.86 | 73.5% | 48 | 0 / 0 | 0 |
 | 12 | `o1_o2_o3_frame1_stateless` | **12/12** | **36/36** | 32.52 | 14,666.2 | 167.71 | 202.86 | 73.6% | 48 | 33 / 12 | 0 |
 | 12 | `full_cross_plane` | **12/12** | **36/36** | 33.04 | 15,808.6 | 140.93 | **200.40** | **85.0%** | 48 | 36 / 12 | 37 |
+
+> **Note:** In `full_cross_plane`, `O4` executes `12/24/37` KV offload/prefetch round-trips with `0` control errors; at `N<=12` on `8x A100` (`40 GB` HBM per GPU), HBM does not evict (`kv_offload_cpu_to_gpu_bytes == 0`), so real DRAM-reload gains require KV pressure exceeding GPU HBM.
 
 ## Architecture
 
