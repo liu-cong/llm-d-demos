@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Idempotent Kubernetes deployment script for Always-On Sandboxed Agent frontends.
-# Default frontend: LibreChat (MIT) + MongoDB + headless session-router.
-# Optional frontends: kagent (CNCF Sandbox, A2A BYO bridge) and Google ADK Web.
+# Idempotent Kubernetes deployment script for Always-On Sandboxed Agent.
+# Always deploys the shared headless `session-router` (`deploy/session-router.yaml`)
+# plus the single selected frontend (`FRONTEND` env var or `--frontend`, default: `librechat`):
+#   - `librechat` (default): LibreChat (MIT) + MongoDB (`frontends/librechat/librechat.yaml`)
+#   - `adk-web`: Google ADK Web (`frontends/adk-web/adk-web.yaml`)
+#   - `kagent`: CNCF kagent A2A BYO bridge (`frontends/kagent/`)
 # Supports `--frontend librechat|kagent|adk-web`, `--dry-run`, and `--teardown`.
 set -euo pipefail
 
@@ -95,9 +98,11 @@ print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group
 }
 
 if [[ "${MODE}" == "dry-run" ]]; then
+  render_file "${SCRIPT_DIR}/session-router.yaml"
+  echo "---"
   case "${FRONTEND}" in
     librechat)
-      render_file "${SCRIPT_DIR}/librechat-and-session-router.yaml"
+      render_file "${DEMO_DIR}/frontends/librechat/librechat.yaml"
       ;;
     adk-web)
       render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml"
@@ -119,8 +124,8 @@ fi
 if [[ "${MODE}" == "teardown" ]]; then
   case "${FRONTEND}" in
     librechat)
-      echo "==> Removing LibreChat, MongoDB, and session-router from namespace ${NAMESPACE}..."
-      render_file "${SCRIPT_DIR}/librechat-and-session-router.yaml" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+      echo "==> Removing LibreChat + MongoDB from namespace ${NAMESPACE}..."
+      render_file "${DEMO_DIR}/frontends/librechat/librechat.yaml" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
       ;;
     adk-web)
       echo "==> Removing Google ADK Web from namespace ${ADK_NAMESPACE}..."
@@ -134,6 +139,8 @@ if [[ "${MODE}" == "teardown" ]]; then
       fi
       ;;
   esac
+  echo "==> Removing shared session-router from namespace ${NAMESPACE}..."
+  render_file "${SCRIPT_DIR}/session-router.yaml" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
   exit 0
 fi
 
@@ -142,14 +149,22 @@ if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
   exit 1
 fi
 
+if [[ "${FRONTEND}" == "kagent" ]] && ! command -v helm >/dev/null 2>&1; then
+  echo "ERROR: FRONTEND=kagent requires 'helm' in PATH" >&2
+  exit 1
+fi
+
+echo "==> Applying shared session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
+render_file "${SCRIPT_DIR}/session-router.yaml" | kubectl -n "${NAMESPACE}" apply -f -
+kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
+
 case "${FRONTEND}" in
   librechat)
-    echo "==> Applying LibreChat + MongoDB + session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
-    render_file "${SCRIPT_DIR}/librechat-and-session-router.yaml" | kubectl -n "${NAMESPACE}" apply -f -
+    echo "==> Applying LibreChat + MongoDB frontend to namespace ${NAMESPACE}..."
+    render_file "${DEMO_DIR}/frontends/librechat/librechat.yaml" | kubectl -n "${NAMESPACE}" apply -f -
 
-    echo "==> Waiting for rollouts in ${NAMESPACE}..."
+    echo "==> Waiting for LibreChat + MongoDB rollouts in ${NAMESPACE}..."
     kubectl -n "${NAMESPACE}" rollout status deployment/mongodb --timeout=180s
-    kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
     kubectl -n "${NAMESPACE}" rollout status deployment/librechat --timeout=180s
 
     echo "==> Deployment complete. Expose LibreChat locally with:"
@@ -157,10 +172,6 @@ case "${FRONTEND}" in
     echo "    Open http://localhost:3080"
     ;;
   adk-web)
-    if ! kubectl -n "${NAMESPACE}" get svc session-router >/dev/null 2>&1; then
-      echo "ERROR: svc/session-router not found in namespace '${NAMESPACE}'. Deploy the base stack first ('make deploy')." >&2
-      exit 1
-    fi
     kubectl create namespace "${ADK_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
     echo "==> Applying Google ADK Web frontend to namespace ${ADK_NAMESPACE} (session-router in ${NAMESPACE})..."
     render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" | kubectl -n "${ADK_NAMESPACE}" apply -f -
@@ -170,14 +181,6 @@ case "${FRONTEND}" in
     echo "    Open http://localhost:8083/dev-ui/"
     ;;
   kagent)
-    if ! command -v helm >/dev/null 2>&1; then
-      echo "ERROR: FRONTEND=kagent requires 'helm' in PATH" >&2
-      exit 1
-    fi
-    if ! kubectl -n "${NAMESPACE}" get svc session-router >/dev/null 2>&1; then
-      echo "ERROR: svc/session-router not found in namespace '${NAMESPACE}'. Deploy the base stack first ('make deploy')." >&2
-      exit 1
-    fi
     if ! kubectl get crd agents.kagent.dev >/dev/null 2>&1; then
       echo "==> Installing kagent-crds ${KAGENT_VERSION} into ${KAGENT_NAMESPACE}..."
       helm upgrade --install kagent-crds \
