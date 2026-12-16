@@ -5,7 +5,7 @@
 set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-your-gcp-project-id}"
-NAMESPACE="${NAMESPACE:-xplane-topo2}"
+NAMESPACE="${NAMESPACE:-topo2-agent}"
 REQ_TOPIC="${REQ_TOPIC:-topo2-llm-requests}"
 REQ_SUB="${REQ_SUB:-topo2-llm-requests-sub}"
 RES_TOPIC="${RES_TOPIC:-topo2-llm-results}"

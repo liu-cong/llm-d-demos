@@ -65,8 +65,8 @@ type a2aTask struct {
 
 func (s *Server) handleAgentCard(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":            "topo2-xplane-agent",
-		"description":     "Topology 2 Split-Plane Autonomous Coding Agent backed by xplane, Qwen/Qwen3-32B on 8x A100, and gVisor Agent Substrate actors.",
+		"name":            "topo2-coding-agent",
+		"description":     "Topology 2 Split-Plane Autonomous Coding Agent backed by llm-d (infer-gateway + llm-d-async) and Agent Substrate gVisor actors (tool-executor).",
 		"url":             s.publicURL,
 		"version":         "1.0.0",
 		"protocolVersion": "0.3.0",
@@ -81,15 +81,15 @@ func (s *Server) handleAgentCard(w http.ResponseWriter) {
 			{
 				"id":          "gvisor_sandbox_exec",
 				"name":        "gVisor Sandbox Execution",
-				"description": "Runs real shell commands and file operations inside an isolated per-session Agent Substrate gVisor actor via xplane.",
-				"tags":        []string{"bash", "sandbox", "gvisor", "xplane"},
+				"description": "Runs real shell commands and file operations inside an isolated per-session Agent Substrate gVisor actor via tool-executor.",
+				"tags":        []string{"bash", "sandbox", "gvisor", "agent-substrate"},
 				"examples":    []string{"Run `uname -a && hostname` in the sandbox and report the output."},
 			},
 			{
 				"id":          "stateless_tool_search",
-				"name":        "Stateless Tool Pool Search",
-				"description": "Runs stateless WebSearch and TodoWrite tools on topo2-stateless-pool without waking suspended gVisor actors.",
-				"tags":        []string{"search", "stateless", "xplane"},
+				"name":        "Sandbox Documentation Search",
+				"description": "Runs WebSearch and TodoWrite tools via tool-executor against the Agent Substrate sandbox.",
+				"tags":        []string{"search", "tool-executor", "agent-substrate"},
 				"examples":    []string{"Search documentation for Agent Substrate gVisor snapshot restore."},
 			},
 		},

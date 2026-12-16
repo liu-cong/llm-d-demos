@@ -59,7 +59,7 @@ type Config struct {
 	HTTPClient       *http.Client
 }
 
-// ToolExecRequest matches xplane protocol.ToolExecRequest.
+// ToolExecRequest describes an async tool execution request.
 type ToolExecRequest struct {
 	RequestID   string            `json:"request_id"`
 	SessionID   string            `json:"session_id"`
@@ -72,7 +72,7 @@ type ToolExecRequest struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
-// ToolExecResult matches xplane protocol.ToolExecResult.
+// ToolExecResult describes an async tool execution callback payload.
 type ToolExecResult struct {
 	RequestID       string  `json:"request_id"`
 	SessionID       string  `json:"session_id"`
@@ -89,7 +89,7 @@ type ToolExecResult struct {
 	ErrorMessage    string  `json:"error_message,omitempty"`
 }
 
-// ActorActionRequest matches xplane protocol.ActorActionRequest.
+// ActorActionRequest describes an actor suspend/prewarm control request.
 type ActorActionRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	Reason    string `json:"reason,omitempty"`
@@ -97,7 +97,7 @@ type ActorActionRequest struct {
 	TurnIndex int    `json:"turn_index,omitempty"`
 }
 
-// SessionStateRequest matches xplane protocol.SessionStateRequest.
+// SessionStateRequest describes a session lifecycle state change request.
 type SessionStateRequest struct {
 	State     string `json:"state"`
 	ActorID   string `json:"actor_id,omitempty"`
@@ -107,7 +107,7 @@ type SessionStateRequest struct {
 	Source    string `json:"source,omitempty"`
 }
 
-// AutoscalerSignals matches xplane protocol.AutoscalerSignals.
+// AutoscalerSignals describes queue depth and replica recommendations.
 type AutoscalerSignals struct {
 	InferQueueDepth         int  `json:"infer_queue_depth"`
 	ToolQueueDepth          int  `json:"tool_queue_depth"`
@@ -177,7 +177,7 @@ type Server struct {
 func NewServer(cfg Config) (*Server, error) {
 	atespace := strings.TrimSpace(cfg.Atespace)
 	if atespace == "" {
-		atespace = "xplane-topo2"
+		atespace = "topo2-agent"
 	}
 	if !validResourceNameRE.MatchString(atespace) {
 		return nil, fmt.Errorf("tool-executor: invalid atespace %q", cfg.Atespace)
@@ -193,8 +193,10 @@ func NewServer(cfg Config) (*Server, error) {
 		}
 	}
 	bridgeURL := strings.TrimRight(strings.TrimSpace(cfg.ATEBridgeURL), "/")
-	if err := validateHTTPURL(bridgeURL); err != nil {
-		return nil, fmt.Errorf("tool-executor: ate-bridge-url: %w", err)
+	if bridgeURL != "" {
+		if err := validateHTTPURL(bridgeURL); err != nil {
+			return nil, fmt.Errorf("tool-executor: ate-bridge-url: %w", err)
+		}
 	}
 
 	maxBody := cfg.MaxBodyBytes
@@ -683,9 +685,12 @@ func (s *Server) handleActorAction(w http.ResponseWriter, r *http.Request, rawAc
 		case statusCode == http.StatusNotFound || strings.Contains(errLower, "notfound") || strings.Contains(errLower, "not found"):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": bridgeErr.Error()})
 			return
+		case statusCode == http.StatusServiceUnavailable:
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": bridgeErr.Error()})
+			return
 		case statusCode == http.StatusTooManyRequests || strings.Contains(errLower, "resourceexhausted") || strings.Contains(errLower, "no worker has room"):
-			// Return 429 (not 5xx) on fixed-pool slot saturation so xplane's
-			// advisory circuit breaker does not trip and disable O1 suspends.
+			// Return 429 (not 5xx) on fixed-pool slot saturation so upstream
+			// advisory circuit breakers do not trip and disable actor suspends.
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": bridgeErr.Error()})
 			return
 		default:
@@ -801,6 +806,9 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request, sess
 }
 
 func (s *Server) callATEBridge(ctx context.Context, atespace, actor, action string, req ActorActionRequest) (int, error) {
+	if s.ateBridgeURL == "" {
+		return http.StatusServiceUnavailable, errors.New("ateapi-http-bridge is not configured (set --ate-bridge-url)")
+	}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return 0, err

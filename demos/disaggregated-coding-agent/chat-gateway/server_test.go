@@ -43,134 +43,140 @@ func newTestStack(t *testing.T, failInfer bool) (*httptest.Server, *fakeActorEns
 
 	var gatewayTS *httptest.Server
 
-	xplaneTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/inference/background":
-			body, _ := io.ReadAll(r.Body)
-			var req struct {
-				RequestID   string            `json:"request_id"`
-				SessionID   string            `json:"session_id"`
-				CallbackURL string            `json:"callback_url"`
-				Metadata    map[string]string `json:"metadata"`
-			}
-			_ = json.Unmarshal(body, &req)
-			seenHeaders.Store("infer_session", r.Header.Get(headerAgentSessionID))
-			seenHeaders.Store("infer_actor", r.Header.Get(headerTargetActor))
-			seenHeaders.Store("dispatch_mode", req.Metadata["dispatch_mode"])
+	inferTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/inference/background" {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			RequestID   string            `json:"request_id"`
+			SessionID   string            `json:"session_id"`
+			CallbackURL string            `json:"callback_url"`
+			Metadata    map[string]string `json:"metadata"`
+		}
+		_ = json.Unmarshal(body, &req)
+		seenHeaders.Store("infer_session", r.Header.Get(headerAgentSessionID))
+		seenHeaders.Store("infer_actor", r.Header.Get(headerTargetActor))
+		seenHeaders.Store("dispatch_mode", req.Metadata["dispatch_mode"])
 
-			if failInfer {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "xplane unavailable"})
-				return
-			}
+		if failInfer {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "infer-gateway unavailable"})
+			return
+		}
 
-			callNum := inferCalls.Add(1)
-			writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "request_id": req.RequestID})
+		callNum := inferCalls.Add(1)
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "request_id": req.RequestID})
 
-			go func() {
-				var llmResp map[string]any
-				if callNum%2 == 1 {
-					llmResp = map[string]any{
-						"id":    "cmpl-1",
-						"model": "Qwen/Qwen3-32B",
-						"choices": []map[string]any{
-							{
-								"index": 0,
-								"message": map[string]any{
-									"role": "assistant",
-									"tool_calls": []map[string]any{
-										{
-											"id":   "call_bash_1",
-											"type": "function",
-											"function": map[string]any{
-												"name":      "Bash",
-												"arguments": `{"command":"uname -a && hostname"}`,
-											},
+		go func() {
+			var llmResp map[string]any
+			if callNum%2 == 1 {
+				llmResp = map[string]any{
+					"id":    "cmpl-1",
+					"model": "Qwen/Qwen3-32B",
+					"choices": []map[string]any{
+						{
+							"index": 0,
+							"message": map[string]any{
+								"role": "assistant",
+								"tool_calls": []map[string]any{
+									{
+										"id":   "call_bash_1",
+										"type": "function",
+										"function": map[string]any{
+											"name":      "Bash",
+											"arguments": `{"command":"uname -a && hostname"}`,
 										},
 									},
 								},
-								"finish_reason": "tool_calls",
 							},
+							"finish_reason": "tool_calls",
 						},
-						"usage": map[string]any{"prompt_tokens": 50, "completion_tokens": 15, "total_tokens": 65},
-					}
-				} else {
-					llmResp = map[string]any{
-						"id":    "cmpl-2",
-						"model": "Qwen/Qwen3-32B",
-						"choices": []map[string]any{
-							{
-								"index": 0,
-								"message": map[string]any{
-									"role":    "assistant",
-									"content": "<think>checking output</think>Kernel is Linux gvisor-4.4 on host topo2-actor.",
-								},
-								"finish_reason": "stop",
-							},
-						},
-						"usage": map[string]any{"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100},
-					}
-				}
-
-				innerPayload, _ := json.Marshal(llmResp)
-				resultMsg, _ := json.Marshal(map[string]any{
-					"id":          req.RequestID,
-					"status_code": 200,
-					"payload":     string(innerPayload),
-				})
-				envelope, _ := json.Marshal(map[string]any{
-					"message": map[string]any{
-						"data": base64.StdEncoding.EncodeToString(resultMsg),
 					},
-				})
-				resp, err := http.Post(req.CallbackURL, "application/json", bytes.NewReader(envelope))
-				if err == nil {
-					_ = resp.Body.Close()
+					"usage": map[string]any{"prompt_tokens": 50, "completion_tokens": 15, "total_tokens": 65},
 				}
-			}()
-
-		case "/v1/tools/execute":
-			body, _ := io.ReadAll(r.Body)
-			var req struct {
-				RequestID   string `json:"request_id"`
-				SessionID   string `json:"session_id"`
-				ActorID     string `json:"actor_id"`
-				ToolName    string `json:"tool_name"`
-				CallbackURL string `json:"callback_url"`
+			} else {
+				llmResp = map[string]any{
+					"id":    "cmpl-2",
+					"model": "Qwen/Qwen3-32B",
+					"choices": []map[string]any{
+						{
+							"index": 0,
+							"message": map[string]any{
+								"role":    "assistant",
+								"content": "<think>checking output</think>Kernel is Linux gvisor-4.4 on host topo2-actor.",
+							},
+							"finish_reason": "stop",
+						},
+					},
+					"usage": map[string]any{"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100},
+				}
 			}
-			_ = json.Unmarshal(body, &req)
-			seenHeaders.Store("tool_session", r.Header.Get(headerAgentSessionID))
-			seenHeaders.Store("tool_actor", r.Header.Get(headerTargetActor))
 
-			writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "request_id": req.RequestID})
-			go func() {
-				resBytes, _ := json.Marshal(toolExecResult{
-					RequestID:      req.RequestID,
-					SessionID:      req.SessionID,
-					ActorID:        req.ActorID,
-					ToolName:       req.ToolName,
-					RouteTarget:    "gvisor-actor",
-					Stateful:       true,
-					ExecDurationMs: 12.5,
-					WakeWaitMs:     3.2,
-					Output:         "Linux gvisor-4.4 x86_64\ntopo2-actor\n",
-				})
-				resp, err := http.Post(req.CallbackURL, "application/json", bytes.NewReader(resBytes))
-				if err == nil {
-					_ = resp.Body.Close()
-				}
-			}()
-		default:
-			http.NotFound(w, r)
-		}
+			innerPayload, _ := json.Marshal(llmResp)
+			resultMsg, _ := json.Marshal(map[string]any{
+				"id":          req.RequestID,
+				"status_code": 200,
+				"payload":     string(innerPayload),
+			})
+			envelope, _ := json.Marshal(map[string]any{
+				"message": map[string]any{
+					"data": base64.StdEncoding.EncodeToString(resultMsg),
+				},
+			})
+			resp, err := http.Post(req.CallbackURL, "application/json", bytes.NewReader(envelope))
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
 	}))
-	t.Cleanup(xplaneTS.Close)
+	t.Cleanup(inferTS.Close)
+
+	toolTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/tools/execute" {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			RequestID   string `json:"request_id"`
+			SessionID   string `json:"session_id"`
+			ActorID     string `json:"actor_id"`
+			ToolName    string `json:"tool_name"`
+			CallbackURL string `json:"callback_url"`
+		}
+		_ = json.Unmarshal(body, &req)
+		seenHeaders.Store("tool_session", r.Header.Get(headerAgentSessionID))
+		seenHeaders.Store("tool_actor", r.Header.Get(headerTargetActor))
+
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "request_id": req.RequestID})
+		go func() {
+			resBytes, _ := json.Marshal(toolExecResult{
+				RequestID:      req.RequestID,
+				SessionID:      req.SessionID,
+				ActorID:        req.ActorID,
+				ToolName:       req.ToolName,
+				RouteTarget:    "gvisor-actor",
+				Stateful:       true,
+				ExecDurationMs: 12.5,
+				WakeWaitMs:     3.2,
+				Output:         "Linux gvisor-4.4 x86_64\ntopo2-actor\n",
+			})
+			resp, err := http.Post(req.CallbackURL, "application/json", bytes.NewReader(resBytes))
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+	}))
+	t.Cleanup(toolTS.Close)
 
 	ensurer := &fakeActorEnsurer{}
 	srv, err := NewServer(Config{
-		XPlaneURL:     xplaneTS.URL,
+		InferURL:      inferTS.URL,
+		ToolURL:       toolTS.URL,
 		SelfURL:       "http://127.0.0.1:1", // replaced right after httptest starts
-		PublicURL:     "http://topo2-chat-gateway.xplane-topo2.svc:8080",
-		Atespace:      "xplane-topo2",
+		PublicURL:     "http://topo2-chat-gateway.topo2-agent.svc:8080",
+		Atespace:      "topo2-agent",
 		ActorTemplate: "topo2-exec-actor",
 		TurnTimeout:   5 * time.Second,
 		ActorEnsurer:  ensurer,
@@ -245,7 +251,7 @@ func TestModelsAndChatCompletionsSyncAndStream(t *testing.T) {
 	if ensurer.count() != 1 {
 		t.Fatalf("expected actor created once, got %d", ensurer.count())
 	}
-	expectedActor := "xplane-topo2/" + deriveActorName("conv-abc-123")
+	expectedActor := "topo2-agent/" + deriveActorName("conv-abc-123")
 	if v, _ := seen.Load("infer_actor"); v != expectedActor {
 		t.Fatalf("expected infer_actor=%s, got %v", expectedActor, v)
 	}
@@ -296,7 +302,7 @@ func TestA2AAgentCardAndRPC(t *testing.T) {
 	if err := json.NewDecoder(cardResp.Body).Decode(&card); err != nil {
 		t.Fatalf("decode agent card: %v", err)
 	}
-	if card["name"] != "topo2-xplane-agent" {
+	if card["name"] != "topo2-coding-agent" {
 		t.Fatalf("unexpected agent card name: %v", card["name"])
 	}
 
@@ -333,7 +339,7 @@ func TestA2AAgentCardAndRPC(t *testing.T) {
 	}
 }
 
-func TestHardFailureWhenXPlaneUnavailable(t *testing.T) {
+func TestHardFailureWhenInferGatewayUnavailable(t *testing.T) {
 	gw, _, _, _ := newTestStack(t, true)
 	payload := `{"model":"topo2-qwen3-32b-gvisor","stream":false,"messages":[{"role":"user","content":"hello"}]}`
 	resp, err := http.Post(gw.URL+"/v1/chat/completions", "application/json", strings.NewReader(payload))
@@ -342,7 +348,7 @@ func TestHardFailureWhenXPlaneUnavailable(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusBadGateway {
-		t.Fatalf("expected 502 hard error when xplane fails, got %d", resp.StatusCode)
+		t.Fatalf("expected 502 hard error when infer-gateway fails, got %d", resp.StatusCode)
 	}
 }
 
@@ -364,7 +370,7 @@ func TestSyncToolExecuteAndEnsureActor(t *testing.T) {
 		t.Fatalf("decode ensure output: %v", err)
 	}
 	actorID, _ := ensOut["actor_id"].(string)
-	if !strings.HasPrefix(actorID, "xplane-topo2/agent-") {
+	if !strings.HasPrefix(actorID, "topo2-agent/agent-") {
 		t.Fatalf("unexpected actor_id: %q", actorID)
 	}
 
@@ -378,7 +384,7 @@ func TestSyncToolExecuteAndEnsureActor(t *testing.T) {
 		t.Fatalf("expected 400 on cross-atespace actor, got %d", badActorResp.StatusCode)
 	}
 
-	// 3. Stateful tool alias run_sandbox_shell -> Bash via xplane
+	// 3. Stateful tool alias run_sandbox_shell -> Bash via tool-executor
 	toolResp, err := http.Post(gw.URL+"/v1/tools/execute", "application/json", strings.NewReader(`{"session_id":"local-dev-1","tool_name":"run_sandbox_shell","args":{"command":"uname -a"}}`))
 	if err != nil {
 		t.Fatalf("POST /v1/tools/execute stateful: %v", err)
@@ -398,7 +404,7 @@ func TestSyncToolExecuteAndEnsureActor(t *testing.T) {
 
 	// 4. Stateless tool alias web_search_stateless -> WebSearch skips actor creation for new session
 	beforeCount := ensurer.count()
-	slResp, err := http.Post(gw.URL+"/v1/tools/execute", "application/json", strings.NewReader(`{"session_id":"local-stateless-only","tool_name":"web_search_stateless","args":{"query":"xplane topology 2"}}`))
+	slResp, err := http.Post(gw.URL+"/v1/tools/execute", "application/json", strings.NewReader(`{"session_id":"local-stateless-only","tool_name":"web_search_stateless","args":{"query":"llm-d topology 2"}}`))
 	if err != nil {
 		t.Fatalf("POST /v1/tools/execute stateless: %v", err)
 	}

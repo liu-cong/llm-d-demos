@@ -341,12 +341,91 @@ func TestInferGatewayPubSubPublishAndPullRoundTrip(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	// Verify synchronous POST /v1/chat/completions over Pub/Sub (X-Dispatch-Mode: pubsub).
+	syncReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"sync ping"}]}`))
+	syncReq.Header.Set("X-Dispatch-Mode", "pubsub")
+	syncReq.Header.Set(headerSessionID, "sess-ps-sync")
+	syncRec := httptest.NewRecorder()
+	srv.ServeHTTP(syncRec, syncReq)
+	if syncRec.Code != http.StatusOK || !strings.Contains(syncRec.Body.String(), "hello from llm-d-async") {
+		t.Fatalf("unexpected sync pubsub response %d: %s", syncRec.Code, syncRec.Body.String())
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
-	if len(published) != 1 || published[0].ID != "req-ps-1" || published[0].Endpoint != "/v1/chat/completions" {
+	if len(published) != 2 || published[0].ID != "req-ps-1" || published[0].Endpoint != "/v1/chat/completions" {
 		t.Fatalf("unexpected published PubSubRequest: %+v", published)
 	}
-	if len(acked) != 1 || acked[0] != "ack-req-ps-1" {
+	if len(acked) < 1 || acked[0] != "ack-req-ps-1" {
 		t.Fatalf("expected ack-req-ps-1, got %v", acked)
+	}
+}
+
+func TestInferGatewaySyncChatCompletionsAndModels(t *testing.T) {
+	vllmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher := w.(http.Flusher)
+			fmt.Fprint(w, "data: {\"id\":\"cmpl-s\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n")
+			flusher.Flush()
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":    "cmpl-sync-1",
+			"model": "Qwen/Qwen3-32B",
+			"choices": []map[string]any{
+				{"index": 0, "message": map[string]any{"role": "assistant", "content": "direct sync ok"}, "finish_reason": "stop"},
+			},
+		})
+	}))
+	defer vllmSrv.Close()
+
+	srv, err := NewServer(Config{
+		DirectStreamURL: vllmSrv.URL,
+		DefaultModel:    "Qwen/Qwen3-32B",
+		RequestTimeout:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. GET /v1/models
+	mRec := httptest.NewRecorder()
+	srv.ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), "Qwen/Qwen3-32B") {
+		t.Fatalf("unexpected /v1/models response %d: %s", mRec.Code, mRec.Body.String())
+	}
+
+	// 2. Non-streaming POST /v1/chat/completions
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"ping"}]}`))
+	req.Header.Set(headerSessionID, "sess-sync-1")
+	cRec := httptest.NewRecorder()
+	srv.ServeHTTP(cRec, req)
+	if cRec.Code != http.StatusOK || !strings.Contains(cRec.Body.String(), "direct sync ok") {
+		t.Fatalf("unexpected sync chat response %d: %s", cRec.Code, cRec.Body.String())
+	}
+	if cRec.Header().Get(headerLLMWaitEstimate) == "" {
+		t.Fatalf("missing %s header", headerLLMWaitEstimate)
+	}
+
+	// 3. Streaming POST /v1/chat/completions
+	sReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"Qwen/Qwen3-32B","stream":true,"messages":[{"role":"user","content":"ping"}]}`))
+	sRec := httptest.NewRecorder()
+	srv.ServeHTTP(sRec, sReq)
+	if sRec.Code != http.StatusOK || !strings.Contains(sRec.Body.String(), "data: [DONE]") {
+		t.Fatalf("unexpected streaming chat response %d: %s", sRec.Code, sRec.Body.String())
 	}
 }

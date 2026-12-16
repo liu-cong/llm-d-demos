@@ -3,9 +3,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,7 +53,7 @@ type Config struct {
 	StreamClient     *http.Client
 }
 
-// AsyncInferRequest matches xplane protocol.AsyncInferRequest.
+// AsyncInferRequest describes an async background inference request.
 type AsyncInferRequest struct {
 	RequestID         string            `json:"request_id"`
 	SessionID         string            `json:"session_id"`
@@ -72,7 +75,7 @@ type AsyncInferRequest struct {
 	Payload           json.RawMessage   `json:"payload,omitempty"`
 }
 
-// KVHint matches xplane protocol.KVHint.
+// KVHint describes a KV cache archive or prefetch control hint.
 type KVHint struct {
 	SessionID  string `json:"session_id"`
 	Action     string `json:"action"`
@@ -82,7 +85,7 @@ type KVHint struct {
 	TurnIndex  int    `json:"turn_index,omitempty"`
 }
 
-// AutoscalerSignals matches xplane protocol.AutoscalerSignals.
+// AutoscalerSignals describes queue depth and GPU replica recommendations.
 type AutoscalerSignals struct {
 	InferQueueDepth         int  `json:"infer_queue_depth"`
 	ToolQueueDepth          int  `json:"tool_queue_depth"`
@@ -98,6 +101,7 @@ type pendingPubSubReq struct {
 	RequestID   string
 	SessionID   string
 	CallbackURL string
+	ResultCh    chan ResultMessage
 	ReqPayload  []byte
 	CreatedAt   time.Time
 }
@@ -258,6 +262,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleMetrics(w)
 	case path == "/v1/signals" && r.Method == http.MethodGet:
 		s.handleSignals(w)
+	case path == "/v1/models" && r.Method == http.MethodGet:
+		s.handleModels(w)
+	case path == "/v1/chat/completions" && r.Method == http.MethodPost:
+		s.handleChatCompletions(w, r)
 	case path == "/v1/inference/background" && r.Method == http.MethodPost:
 		s.handleBackgroundInfer(w, r)
 	case path == "/v1alpha/config" && r.Method == http.MethodGet:
@@ -343,6 +351,229 @@ func (s *Server) handleSignals(w http.ResponseWriter) {
 	})
 }
 
+func (s *Server) handleModels(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"object": "list",
+		"data": []map[string]any{
+			{
+				"id":       s.defaultModel,
+				"object":   "model",
+				"created":  time.Now().Unix(),
+				"owned_by": "llm-d",
+			},
+		},
+	})
+}
+
+func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	raw, err := readBoundedBody(r, s.maxBodyBytes)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON chat completion request"})
+		return
+	}
+	msgs, ok := parsed["messages"].([]any)
+	if !ok || len(msgs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "messages must be a non-empty array"})
+		return
+	}
+
+	model, _ := parsed["model"].(string)
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = s.defaultModel
+	}
+	stream, _ := parsed["stream"].(bool)
+	sessionID := firstHeader(r, headerSessionID, headerLegacySessionID, headerHermesSessionID)
+	if sessionID == "" {
+		sessionID = "default"
+	}
+
+	explicitMode := strings.TrimSpace(r.Header.Get("X-Dispatch-Mode"))
+	var meta map[string]string
+	if explicitMode != "" {
+		meta = map[string]string{"dispatch_mode": explicitMode}
+	}
+	dispatchMode, err := s.selectDispatchMode(AsyncInferRequest{Metadata: meta})
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+
+	preparedPayload, gated := s.prepareInferencePayload(raw, model)
+	if gated {
+		s.kvOffloadGatedRequests.Add(1)
+	}
+	inTok, prefTok, appTok, outTok := estimateTokenHints(AsyncInferRequest{}, preparedPayload)
+	curDepth := int(s.inFlight.Load())
+	est := s.estimator.PredictLLM(inTok, prefTok, appTok, outTok, curDepth)
+
+	w.Header().Set(headerLLMWaitEstimate, fmt.Sprintf("%.2f", est.EstimatedMs))
+
+	if dispatchMode == "pubsub" {
+		s.syncPubSubChatCompletion(w, r, sessionID, model, parsed, preparedPayload)
+		return
+	}
+	s.syncDirectChatCompletion(w, r, sessionID, stream, preparedPayload)
+}
+
+func (s *Server) syncDirectChatCompletion(w http.ResponseWriter, r *http.Request, sessionID string, stream bool, preparedPayload []byte) {
+	depth := s.inFlight.Add(1)
+	updatePeak(&s.peakQueueDepth, depth)
+	s.streamRequests.Add(1)
+	defer s.inFlight.Add(-1)
+
+	w.Header().Set(headerLLMQueueDepth, strconv.FormatInt(depth, 10))
+
+	ctx, cancel := context.WithTimeout(r.Context(), s.requestTimeout)
+	defer cancel()
+
+	targetURL := s.directStreamURL + "/v1/chat/completions"
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(preparedPayload))
+	if err != nil {
+		s.streamErrors.Add(1)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if stream {
+		upReq.Header.Set("Accept", "text/event-stream")
+	}
+	upReq.Header.Set(headerSessionID, sessionID)
+	upReq.Header.Set(headerLegacySessionID, sessionID)
+	upReq.Header.Set(headerHermesSessionID, sessionID)
+	upReq.Header.Set(headerInferenceObj, "premium-traffic")
+
+	upResp, err := s.streamClient.Do(upReq)
+	if err != nil {
+		s.streamErrors.Add(1)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("upstream %s failed: %v", targetURL, err)})
+		return
+	}
+	defer upResp.Body.Close()
+
+	ct := upResp.Header.Get("Content-Type")
+	if upResp.StatusCode >= 200 && upResp.StatusCode < 300 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "text/event-stream") {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			s.streamErrors.Add(1)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported by HTTP response writer"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(upResp.StatusCode)
+
+		scanner := bufio.NewScanner(upResp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			_, _ = fmt.Fprintf(w, "%s\n", scanner.Text())
+			flusher.Flush()
+		}
+		if err := scanner.Err(); err != nil {
+			s.streamErrors.Add(1)
+		}
+		return
+	}
+
+	respBody, err := io.ReadAll(io.LimitReader(upResp.Body, s.maxBodyBytes))
+	if err != nil {
+		s.streamErrors.Add(1)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("read upstream response: %v", err)})
+		return
+	}
+	if upResp.StatusCode >= 200 && upResp.StatusCode < 300 {
+		s.recordSessionPrefix(sessionID, preparedPayload, respBody)
+	} else {
+		s.streamErrors.Add(1)
+	}
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(upResp.StatusCode)
+	_, _ = w.Write(respBody)
+}
+
+func (s *Server) syncPubSubChatCompletion(w http.ResponseWriter, r *http.Request, sessionID, model string, parsed map[string]any, preparedPayload []byte) {
+	// llm-d-async Pub/Sub workers expect non-streaming payloads.
+	var psPayload []byte
+	var psMap map[string]any
+	if err := json.Unmarshal(preparedPayload, &psMap); err == nil && psMap != nil {
+		delete(psMap, "stream")
+		delete(psMap, "stream_options")
+		if encoded, err := json.Marshal(psMap); err == nil {
+			psPayload = encoded
+		}
+	}
+	if len(psPayload) == 0 {
+		psPayload = preparedPayload
+	}
+
+	var randBuf [6]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	reqID := "sync-" + hex.EncodeToString(randBuf[:])
+	resultCh := make(chan ResultMessage, 1)
+
+	depth := s.inFlight.Add(1)
+	updatePeak(&s.peakQueueDepth, depth)
+	w.Header().Set(headerLLMQueueDepth, strconv.FormatInt(depth, 10))
+
+	req := AsyncInferRequest{
+		RequestID: reqID,
+		SessionID: sessionID,
+		Model:     model,
+		Endpoint:  "/v1/chat/completions",
+		Metadata:  map[string]string{"dispatch_mode": "pubsub", "source": "infer-gateway-sync"},
+	}
+	if err := s.enqueuePubSub(r.Context(), req, psPayload, resultCh); err != nil {
+		s.inFlight.Add(-1)
+		s.pubsubPublishErr.Add(1)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	s.pubsubPublished.Add(1)
+
+	ctx, cancel := context.WithTimeout(r.Context(), s.requestTimeout)
+	defer cancel()
+	select {
+	case res := <-resultCh:
+		status := res.StatusCode
+		if status <= 0 {
+			status = http.StatusBadGateway
+		}
+		if res.ErrorMessage != "" && strings.TrimSpace(res.Payload) == "" {
+			writeJSON(w, status, map[string]string{"error": res.ErrorMessage})
+			return
+		}
+		if res.ContentType != "" {
+			w.Header().Set("Content-Type", res.ContentType)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, res.Payload)
+	case <-ctx.Done():
+		s.pendingMu.Lock()
+		if _, exists := s.pending[reqID]; exists {
+			delete(s.pending, reqID)
+			s.inFlight.Add(-1)
+		}
+		s.pendingMu.Unlock()
+		writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": fmt.Sprintf("timed out waiting for pubsub result %s", reqID)})
+	}
+}
+
 func (s *Server) handleGetConfig(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"kv_offload_enabled": s.kvOffloadEnabled.Load(),
@@ -426,7 +657,7 @@ func (s *Server) handleBackgroundInfer(w http.ResponseWriter, r *http.Request) {
 	updatePeak(&s.peakQueueDepth, depth)
 
 	if dispatchMode == "pubsub" {
-		if err := s.enqueuePubSub(r.Context(), req, preparedPayload); err != nil {
+		if err := s.enqueuePubSub(r.Context(), req, preparedPayload, nil); err != nil {
 			s.inFlight.Add(-1)
 			s.pubsubPublishErr.Add(1)
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -473,7 +704,7 @@ func (s *Server) selectDispatchMode(req AsyncInferRequest) (string, error) {
 		return "direct-stream", nil
 	}
 
-	// When Frame-1 early notification is requested by xplane (O2 enabled),
+	// When Frame-1 early notification is requested (O2 enabled in Part 2),
 	// stream SSE directly from agent-substrate-epp so real delta.tool_calls
 	// chunks trigger immediate actor prewarm while decode continues.
 	if req.Frame1CallbackURL != "" && s.directStreamURL != "" {
@@ -488,7 +719,7 @@ func (s *Server) selectDispatchMode(req AsyncInferRequest) (string, error) {
 	return "", errors.New("no inference backend configured")
 }
 
-func (s *Server) enqueuePubSub(ctx context.Context, req AsyncInferRequest, preparedPayload []byte) error {
+func (s *Server) enqueuePubSub(ctx context.Context, req AsyncInferRequest, preparedPayload []byte, resultCh chan ResultMessage) error {
 	endpoint := strings.TrimSpace(req.Endpoint)
 	if endpoint == "" {
 		endpoint = "/v1/chat/completions"
@@ -519,6 +750,7 @@ func (s *Server) enqueuePubSub(ctx context.Context, req AsyncInferRequest, prepa
 		RequestID:   req.RequestID,
 		SessionID:   req.SessionID,
 		CallbackURL: req.CallbackURL,
+		ResultCh:    resultCh,
 		ReqPayload:  append([]byte(nil), preparedPayload...),
 		CreatedAt:   now,
 	}
@@ -598,6 +830,21 @@ func (s *Server) handlePulledResult(m receivedPubSubMessage) bool {
 
 	if res.StatusCode >= 200 && res.StatusCode < 300 && res.Payload != "" {
 		s.recordSessionPrefix(pending.SessionID, pending.ReqPayload, []byte(res.Payload))
+	}
+
+	if pending.ResultCh != nil {
+		select {
+		case pending.ResultCh <- res:
+		default:
+		}
+		s.pendingMu.Lock()
+		if cur, exists := s.pending[res.ID]; exists && cur == pending {
+			delete(s.pending, res.ID)
+			s.inFlight.Add(-1)
+		}
+		s.pendingMu.Unlock()
+		s.pubsubDelivered.Add(1)
+		return true
 	}
 
 	env := PubSubPushEnvelope{

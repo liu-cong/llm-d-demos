@@ -58,8 +58,8 @@ type ActorEnsurer interface {
 
 // Config configures the Topology 2 Chat & A2A Gateway.
 type Config struct {
-	XPlaneURL      string
-	ATEBridgeURL   string
+	InferURL       string
+	ToolURL        string
 	ATEAPIEndpoint string
 	ATETokenFile   string
 	KubectlATEBin  string
@@ -76,10 +76,10 @@ type Config struct {
 }
 
 // Server bridges OpenAI-compatible chat frontends (LibreChat, Open WebUI) and
-// A2A clients (kagent) into the real Topology 2 xplane async External Brain loop.
+// A2A clients (kagent) into the Topology 2 async inference and tool execution planes.
 type Server struct {
-	xplaneURL     string
-	ateBridgeURL  string
+	inferURL      string
+	toolURL       string
 	atespace      string
 	actorTemplate string
 	selfURL       string
@@ -151,9 +151,13 @@ func (k *kubectlATEEnsurer) EnsureActor(ctx context.Context, atespace, template,
 
 // NewServer validates cfg and constructs a Server.
 func NewServer(cfg Config) (*Server, error) {
-	xplaneURL := strings.TrimRight(strings.TrimSpace(cfg.XPlaneURL), "/")
-	if err := validateHTTPURL(xplaneURL); err != nil {
-		return nil, fmt.Errorf("chat-gateway: xplane-url: %w", err)
+	inferURL := strings.TrimRight(strings.TrimSpace(cfg.InferURL), "/")
+	if err := validateHTTPURL(inferURL); err != nil {
+		return nil, fmt.Errorf("chat-gateway: infer-url: %w", err)
+	}
+	toolURL := strings.TrimRight(strings.TrimSpace(cfg.ToolURL), "/")
+	if err := validateHTTPURL(toolURL); err != nil {
+		return nil, fmt.Errorf("chat-gateway: tool-url: %w", err)
 	}
 	selfURL := strings.TrimRight(strings.TrimSpace(cfg.SelfURL), "/")
 	if err := validateHTTPURL(selfURL); err != nil {
@@ -166,16 +170,10 @@ func NewServer(cfg Config) (*Server, error) {
 	if err := validateHTTPURL(publicURL); err != nil {
 		return nil, fmt.Errorf("chat-gateway: public-url: %w", err)
 	}
-	ateBridgeURL := strings.TrimRight(strings.TrimSpace(cfg.ATEBridgeURL), "/")
-	if ateBridgeURL != "" {
-		if err := validateHTTPURL(ateBridgeURL); err != nil {
-			return nil, fmt.Errorf("chat-gateway: ate-bridge-url: %w", err)
-		}
-	}
 
 	atespace := strings.TrimSpace(cfg.Atespace)
 	if atespace == "" {
-		atespace = "xplane-topo2"
+		atespace = "topo2-agent"
 	}
 	if !validNameRE.MatchString(atespace) {
 		return nil, fmt.Errorf("chat-gateway: invalid atespace %q", atespace)
@@ -229,8 +227,8 @@ func NewServer(cfg Config) (*Server, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
-		xplaneURL:     xplaneURL,
-		ateBridgeURL:  ateBridgeURL,
+		inferURL:      inferURL,
+		toolURL:       toolURL,
 		atespace:      atespace,
 		actorTemplate: template,
 		selfURL:       selfURL,
@@ -300,7 +298,8 @@ func (s *Server) handleHealthz(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"service":          "topo2-chat-gateway",
-		"xplane_url":       s.xplaneURL,
+		"infer_url":        s.inferURL,
+		"tool_url":         s.toolURL,
 		"atespace":         s.atespace,
 		"actor_template":   s.actorTemplate,
 		"upstream_model":   s.upstreamModel,
@@ -320,13 +319,13 @@ func (s *Server) handleModels(w http.ResponseWriter) {
 				"id":       modelGVisor,
 				"object":   "model",
 				"created":  now,
-				"owned_by": "xplane-topo2",
+				"owned_by": "topo2-agent",
 			},
 			{
 				"id":       modelAsync,
 				"object":   "model",
 				"created":  now,
-				"owned_by": "xplane-topo2",
+				"owned_by": "topo2-agent",
 			},
 		},
 	})
@@ -478,7 +477,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Streaming SSE mode: flush tool badges live as each xplane tool completes.
+	// Streaming SSE mode: flush tool badges live as each async tool call completes.
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSON(w, http.StatusInternalServerError, openAIError("streaming unsupported by HTTP response writer", "server_error"))
@@ -902,20 +901,17 @@ func (s *Server) submitAndWaitInfer(
 		},
 		"payload": llmPayload,
 	}
-	if dispatchMode == "direct-stream" && allowTools {
-		reqBody["frame1_callback_url"] = s.selfURL + "/healthz"
-	}
 
-	status, respBody, err := s.postJSON(ctx, s.xplaneURL+"/v1/inference/background", reqBody, map[string]string{
+	status, respBody, err := s.postJSON(ctx, s.inferURL+"/v1/inference/background", reqBody, map[string]string{
 		headerAgentSessionID: sessionID,
 		headerTargetActor:    actorRef,
 		headerActorRole:      "tool-executor",
 	})
 	if err != nil {
-		return decodedInferResult{}, fmt.Errorf("POST xplane /v1/inference/background: %w", err)
+		return decodedInferResult{}, fmt.Errorf("POST infer-gateway /v1/inference/background: %w", err)
 	}
 	if status != http.StatusAccepted {
-		return decodedInferResult{}, fmt.Errorf("xplane /v1/inference/background returned HTTP %d: %s", status, strings.TrimSpace(string(respBody)))
+		return decodedInferResult{}, fmt.Errorf("infer-gateway /v1/inference/background returned HTTP %d: %s", status, strings.TrimSpace(string(respBody)))
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, s.turnTimeout)
@@ -951,16 +947,16 @@ func (s *Server) submitAndWaitTool(
 		"callback_url": fmt.Sprintf("%s/callbacks/tool?req_id=%s", s.selfURL, url.QueryEscape(reqID)),
 	}
 
-	status, respBody, err := s.postJSON(ctx, s.xplaneURL+"/v1/tools/execute", reqBody, map[string]string{
+	status, respBody, err := s.postJSON(ctx, s.toolURL+"/v1/tools/execute", reqBody, map[string]string{
 		headerAgentSessionID: sessionID,
 		headerTargetActor:    actorRef,
 		headerActorRole:      "tool-executor",
 	})
 	if err != nil {
-		return toolExecResult{}, fmt.Errorf("POST xplane /v1/tools/execute: %w", err)
+		return toolExecResult{}, fmt.Errorf("POST tool-executor /v1/tools/execute: %w", err)
 	}
 	if status != http.StatusAccepted {
-		return toolExecResult{}, fmt.Errorf("xplane /v1/tools/execute returned HTTP %d: %s", status, strings.TrimSpace(string(respBody)))
+		return toolExecResult{}, fmt.Errorf("tool-executor /v1/tools/execute returned HTTP %d: %s", status, strings.TrimSpace(string(respBody)))
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, s.turnTimeout)

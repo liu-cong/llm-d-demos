@@ -12,14 +12,6 @@ metadata:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: xplane
-  namespace: ${NAMESPACE}
-  labels:
-    app.kubernetes.io/part-of: disaggregated-coding-agent
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
   name: tool-executor
   namespace: ${NAMESPACE}
   labels:

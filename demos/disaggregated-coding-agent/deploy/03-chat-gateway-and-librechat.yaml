@@ -35,8 +35,6 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --addr=:8080
-            - --xplane-url=http://xplane.${NAMESPACE}.svc.cluster.local:8080
-            - --ate-bridge-url=http://xplane.${NAMESPACE}.svc.cluster.local:8089
             - --ate-api-endpoint=${ATE_API_ENDPOINT}
             - --ate-token-file=/var/run/ate/token
             - --kubectl-ate-bin=/usr/local/bin/kubectl-ate
@@ -45,6 +43,11 @@ spec:
             - --self-url=http://topo2-chat-gateway.${NAMESPACE}.svc.cluster.local:8080
             - --public-url=http://topo2-chat-gateway.${NAMESPACE}.svc:8080
             - --upstream-model=${MODEL_NAME}
+          env:
+            - name: INFER_URL
+              value: "http://infer-gateway.${NAMESPACE}.svc.cluster.local:8080"
+            - name: TOOL_URL
+              value: "http://tool-executor.${NAMESPACE}.svc.cluster.local:8080"
           ports:
             - name: http
               containerPort: 8080

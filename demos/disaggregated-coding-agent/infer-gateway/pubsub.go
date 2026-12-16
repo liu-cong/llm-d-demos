@@ -36,8 +36,7 @@ type PubSubRequest struct {
 	ResultQueueName string            `json:"result_queue_name,omitempty"`
 }
 
-// ResultMessage matches github.com/llm-d/llm-d-async/api@v1.1.0 ResultMessage
-// and xplane protocol.ResultMessage.
+// ResultMessage matches github.com/llm-d/llm-d-async/api@v1.1.0 ResultMessage.
 type ResultMessage struct {
 	ID              string            `json:"id"`
 	StatusCode      int               `json:"status_code,omitempty"`
@@ -49,7 +48,7 @@ type ResultMessage struct {
 	ErrorMessage    string            `json:"error_message,omitempty"`
 }
 
-// PubSubPushMessage matches GCP Pub/Sub push message format consumed by xplane.
+// PubSubPushMessage matches GCP Pub/Sub push message format.
 type PubSubPushMessage struct {
 	Data        string            `json:"data"`
 	MessageID   string            `json:"messageId"`
@@ -57,7 +56,7 @@ type PubSubPushMessage struct {
 	PublishTime string            `json:"publishTime"`
 }
 
-// PubSubPushEnvelope matches xplane protocol.PubSubPushEnvelope.
+// PubSubPushEnvelope wraps a PubSubPushMessage in GCP Pub/Sub push envelope format.
 type PubSubPushEnvelope struct {
 	Message      PubSubPushMessage `json:"message"`
 	Subscription string            `json:"subscription"`

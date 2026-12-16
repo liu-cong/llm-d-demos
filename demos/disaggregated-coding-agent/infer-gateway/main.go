@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command infer-gateway runs the Topology 2 Inference Gateway Adapter bridging
-// xplane to both real llm-d-async:v1.1.0 + GCP Cloud Pub/Sub and real-time
-// Qwen/Qwen3-32B SSE streaming with Frame-1 early tool_call notifications.
+// chat-gateway and local CLI harnesses to llm-d-async:v1.1.0 + GCP Cloud Pub/Sub
+// and real-time Qwen/Qwen3-32B SSE streaming with Frame-1 early tool_call notifications.
 package main
 
 import (

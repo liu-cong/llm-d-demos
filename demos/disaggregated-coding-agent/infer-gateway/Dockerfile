@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Multi-stage build for the Topology 2 Inference Gateway Adapter (bridging
-# xplane to llm-d-async:v1.1.0 + Cloud Pub/Sub and SSE streaming).
+# callers to llm-d-async:v1.1.0 + Cloud Pub/Sub and llm-d SSE streaming).
 #
 # Build from demos/disaggregated-coding-agent/:
 #   docker build -f infer-gateway/Dockerfile \

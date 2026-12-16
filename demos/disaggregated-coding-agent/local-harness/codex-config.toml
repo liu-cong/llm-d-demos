@@ -1,25 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 # OpenAI Codex CLI configuration for Topology 2 (Stage 1: Local CLI -> Cloud Sandbox).
 # Start port-forwards first:
-#   kubectl -n "${NAMESPACE:-xplane-topo2}" \
-#     port-forward --address 127.0.0.1 svc/xplane 18080:8080 18090:9090 &
-#   kubectl -n "${NAMESPACE:-xplane-topo2}" \
+#   kubectl -n "${NAMESPACE:-topo2-agent}" \
+#     port-forward --address 127.0.0.1 svc/infer-gateway 18080:8080 &
+#   kubectl -n "${NAMESPACE:-topo2-agent}" \
 #     port-forward --address 127.0.0.1 svc/topo2-chat-gateway 18081:8080 &
 #
 # Then launch Codex CLI pointing at this config (zero local GPU, remote gVisor sandbox).
 
 model = "Qwen/Qwen3-32B"
-model_provider = "xplane_topo2"
+model_provider = "llmd_topo2"
 
-[model_providers.xplane_topo2]
-name = "xplane Topology 2 (llm-d Qwen/Qwen3-32B)"
+[model_providers.llmd_topo2]
+name = "llm-d Topology 2 (Qwen/Qwen3-32B)"
 base_url = "http://127.0.0.1:18080/v1"
-env_key = "XPLANE_API_KEY"
+env_key = "TOPO2_API_KEY"
 wire_api = "chat"
 
-[model_providers.xplane_topo2.http_headers]
+[model_providers.llmd_topo2.http_headers]
 X-Agent-Session-Id = "local-codex-dev-01"
-Ate-Target-Actor = "xplane-topo2/agent-codex-01"
+Ate-Target-Actor = "topo2-agent/agent-codex-01"
 X-Actor-Role = "tool-executor"
 
 [mcp_servers.topo2_sandbox]
@@ -31,6 +31,8 @@ args = [
   "http://127.0.0.1:18081",
   "--session-id",
   "local-codex-dev-01",
+  "--atespace",
+  "topo2-agent",
   "--actor-id",
-  "xplane-topo2/agent-codex-01",
+  "topo2-agent/agent-codex-01",
 ]

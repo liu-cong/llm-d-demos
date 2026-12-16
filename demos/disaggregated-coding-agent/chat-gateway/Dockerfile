@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Multi-stage build for topo2-chat-gateway (OpenAI-compatible + A2A Topology 2
-# External Brain loop over xplane + kubectl-ate actor auto-provisioning).
+# External Brain loop over infer-gateway & tool-executor + kubectl-ate actor auto-provisioning).
 #
 # Build from demos/disaggregated-coding-agent/:
 #   docker build -f chat-gateway/Dockerfile \
@@ -32,15 +32,15 @@ COPY --from=ate-tools /usr/local/bin/kubectl-ate /usr/local/bin/kubectl-ate
 USER 10001:10001
 
 ENV CHAT_GATEWAY_ADDR=:8080 \
-    XPLANE_URL=http://xplane.xplane-topo2.svc.cluster.local:8080 \
-    ATE_BRIDGE_URL=http://xplane.xplane-topo2.svc.cluster.local:8089 \
+    INFER_URL=http://infer-gateway.topo2-agent.svc.cluster.local:8080 \
+    TOOL_URL=http://tool-executor.topo2-agent.svc.cluster.local:8080 \
     ATE_API_ENDPOINT=api.ate-system.svc:443 \
     ATE_TOKEN_FILE=/var/run/ate/token \
     KUBECTL_ATE_BIN=/usr/local/bin/kubectl-ate \
-    ATESPACE=xplane-topo2 \
+    ATESPACE=topo2-agent \
     ACTOR_TEMPLATE=topo2-exec-actor \
-    SELF_CALLBACK_URL=http://topo2-chat-gateway.xplane-topo2.svc.cluster.local:8080 \
-    PUBLIC_URL=http://topo2-chat-gateway.xplane-topo2.svc:8080 \
+    SELF_CALLBACK_URL=http://topo2-chat-gateway.topo2-agent.svc.cluster.local:8080 \
+    PUBLIC_URL=http://topo2-chat-gateway.topo2-agent.svc:8080 \
     UPSTREAM_MODEL=Qwen/Qwen3-32B
 
 EXPOSE 8080

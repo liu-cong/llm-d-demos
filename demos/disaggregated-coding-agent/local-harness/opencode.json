@@ -1,21 +1,21 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "provider": {
-    "xplane-topo2": {
+    "llmd-topo2": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "xplane Topology 2 (GKE Qwen3-32B)",
+      "name": "llm-d Topology 2 (GKE Qwen3-32B)",
       "options": {
         "baseURL": "http://127.0.0.1:18080/v1",
         "apiKey": "topo2-local-dev",
         "headers": {
           "X-Agent-Session-Id": "local-opencode-dev-01",
-          "Ate-Target-Actor": "xplane-topo2/agent-opencode-01",
+          "Ate-Target-Actor": "topo2-agent/agent-opencode-01",
           "X-Actor-Role": "tool-executor"
         }
       },
       "models": {
         "Qwen/Qwen3-32B": {
-          "name": "Qwen/Qwen3-32B (8x A100 llm-d via xplane)",
+          "name": "Qwen/Qwen3-32B (llm-d infer-gateway)",
           "tool_call": true,
           "reasoning": true,
           "limit": {
@@ -26,7 +26,7 @@
       }
     }
   },
-  "model": "xplane-topo2/Qwen/Qwen3-32B",
+  "model": "llmd-topo2/Qwen/Qwen3-32B",
   "mcp": {
     "topo2-sandbox": {
       "type": "local",
@@ -38,8 +38,10 @@
         "http://127.0.0.1:18081",
         "--session-id",
         "local-opencode-dev-01",
+        "--atespace",
+        "topo2-agent",
         "--actor-id",
-        "xplane-topo2/agent-opencode-01"
+        "topo2-agent/agent-opencode-01"
       ],
       "enabled": true
     }

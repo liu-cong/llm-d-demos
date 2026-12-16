@@ -9,27 +9,27 @@ metadata:
     app.kubernetes.io/part-of: disaggregated-coding-agent
 spec:
   description: >-
-    Topology 2 Split-Plane Coding Agent backed by llm-d-async and xplane
-    gVisor sandbox actors (topo2-chat-gateway).
+    Topology 2 Split-Plane Coding Agent backed by llm-d-async and Agent
+    Substrate gVisor sandbox actors (topo2-chat-gateway).
   type: Declarative
   declarative:
     modelConfig: default-model-config
     stream: true
     systemMessage: |
       You are the Topology 2 Split-Plane Coding Agent running on Kubernetes.
-      All shell and file operations execute inside gVisor sandbox actors
-      managed by xplane (topo2-exec-actor), with inference served via
-      llm-d-async and llm-d. Execute requested sandbox commands and report the
-      exact output clearly.
+      All shell and file operations execute inside Agent Substrate gVisor
+      sandbox actors via tool-executor (topo2-exec-actor), with inference served
+      via infer-gateway, llm-d-async, and llm-d. Execute requested sandbox
+      commands and report the exact output clearly.
     a2aConfig:
       skills:
         - id: gvisor-sandbox-exec
           name: gVisor Sandbox Execution
-          description: Execute shell commands and inspect files inside an isolated gVisor actor via xplane.
+          description: Execute shell commands and inspect files inside an isolated gVisor actor via tool-executor.
           tags:
             - topology-2
-            - xplane
             - gvisor
             - llm-d
+            - agent-substrate
           examples:
             - "Run uname -a && hostname in the sandbox and report the output."

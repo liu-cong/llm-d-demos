@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # google/adk-web (Apache-2.0) running topo2_agent backed by llm-d
-# and xplane gVisor sandbox tool execution.
+# and Agent Substrate gVisor sandbox tool execution via tool-executor.
 #
 # Build from demos/disaggregated-coding-agent/:
 #   docker build -f frontends/adk-web/Dockerfile \
@@ -29,17 +29,17 @@ RUN chown -R 10001:10001 /app
 
 USER 10001:10001
 
-ENV XPLANE_URL=http://xplane.xplane-topo2.svc.cluster.local:8080 \
+ENV TOOL_EXECUTOR_URL=http://tool-executor.topo2-agent.svc.cluster.local:8080 \
     LLM_API_BASE=http://agent-substrate-epp.llm-d-agent-substrate.svc:80/v1 \
     LLM_MODEL=openai/Qwen/Qwen3-32B \
     LLM_API_KEY=dummy \
-    ATESPACE=xplane-topo2 \
+    ATESPACE=topo2-agent \
     ACTOR_TEMPLATE=topo2-exec-actor \
     ATE_API_ENDPOINT=api.ate-system.svc:443 \
     ATE_TOKEN_FILE=/var/run/ate/token \
     KUBECTL_ATE_BIN=/usr/local/bin/kubectl-ate \
     ADK_CALLBACK_PORT=18080 \
-    ADK_CALLBACK_BASE_URL=http://topo2-adk-web.xplane-topo2.svc.cluster.local:18080 \
+    ADK_CALLBACK_BASE_URL=http://topo2-adk-web.topo2-agent.svc.cluster.local:18080 \
     PYTHONUNBUFFERED=1
 
 EXPOSE 8000 18080

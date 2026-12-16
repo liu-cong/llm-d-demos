@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Helm values for kagent (v0.10.7, Apache-2.0) wired to Topology 2
-# (topo2-chat-gateway -> xplane -> llm-d-async -> llm-d + gVisor actors).
+# (topo2-chat-gateway -> infer-gateway / llm-d-async + tool-executor / gVisor actors).
 
 rbac:
   namespaces:
@@ -20,7 +20,7 @@ providers:
     model: "topo2-qwen3-32b-gvisor"
     apiKeySecretRef: kagent-openai
     apiKeySecretKey: OPENAI_API_KEY
-    apiKey: "topo2-xplane-local-key"
+    apiKey: "topo2-local-key"
     config:
       baseUrl: "http://topo2-chat-gateway.${NAMESPACE}.svc:8080/v1"
       timeout: 180

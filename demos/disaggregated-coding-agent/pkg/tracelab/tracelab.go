@@ -92,7 +92,7 @@ type ToolEstimate struct {
 	Source      string  `json:"source"`
 }
 
-// Route targets aligned with xplane protocol.HeaderToolRouteTarget.
+// Route targets reported in X-Tool-Route-Target headers and execution results.
 const (
 	RouteTargetSubstrateActor   = "substrate-actor"
 	RouteTargetStatelessPodPool = "stateless-pod-pool"

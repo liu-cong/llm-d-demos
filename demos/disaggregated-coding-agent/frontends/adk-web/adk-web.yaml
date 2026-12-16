@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# google/adk-web (Apache-2.0) running topo2_agent backed by llm-d and xplane.
+# google/adk-web (Apache-2.0) running topo2_agent backed by llm-d and tool-executor.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -47,8 +47,8 @@ spec:
               containerPort: 18080
               protocol: TCP
           env:
-            - name: XPLANE_URL
-              value: "http://xplane.${NAMESPACE}.svc.cluster.local:8080"
+            - name: TOOL_EXECUTOR_URL
+              value: "http://tool-executor.${NAMESPACE}.svc.cluster.local:8080"
             - name: LLM_API_BASE
               value: "${EPP_URL}/v1"
             - name: LLM_MODEL

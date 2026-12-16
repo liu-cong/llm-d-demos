@@ -18,7 +18,7 @@ import (
 	"github.com/llm-d-incubation/llm-d-demos/demos/disaggregated-coding-agent/pkg/tracelab"
 )
 
-// Frame1Notification matches xplane protocol.Frame1Notification.
+// Frame1Notification notifies callers when SSE decoding emits the first tool call.
 type Frame1Notification struct {
 	RequestID string `json:"request_id,omitempty"`
 	SessionID string `json:"session_id"`

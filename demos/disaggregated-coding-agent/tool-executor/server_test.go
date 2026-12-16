@@ -35,7 +35,7 @@ func TestToolExecutorStatefulAndStatelessDispatchAndLifecycle(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Header.Get(headerTargetActor) != "xplane-topo2/actor-01" {
+		if r.Header.Get(headerTargetActor) != "topo2-agent/actor-01" {
 			http.Error(w, "bad target actor", http.StatusBadRequest)
 			return
 		}
@@ -103,7 +103,7 @@ func TestToolExecutorStatefulAndStatelessDispatchAndLifecycle(t *testing.T) {
 	}
 
 	srv, err := NewServer(Config{
-		Atespace:         "xplane-topo2",
+		Atespace:         "topo2-agent",
 		AtenetURL:        atenetSrv.URL,
 		StatelessPoolURL: statelessSrv.URL,
 		ATEBridgeURL:     bridgeSrv.URL,
@@ -116,8 +116,8 @@ func TestToolExecutorStatefulAndStatelessDispatchAndLifecycle(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. Suspend + Prewarm actor via escaped actor ID (matching xplane url.PathEscape).
-	escapedActor := url.PathEscape("xplane-topo2/actor-01")
+	// 1. Suspend + Prewarm actor via escaped actor ID (url.PathEscape).
+	escapedActor := url.PathEscape("topo2-agent/actor-01")
 	recSusp := httptest.NewRecorder()
 	srv.ServeHTTP(recSusp, httptest.NewRequest(http.MethodPost, "/v1/actors/"+escapedActor+"/suspend", bytes.NewBufferString(`{"session_id":"sess-1","reason":"o1"}`)))
 	if recSusp.Code != http.StatusOK {
@@ -132,8 +132,8 @@ func TestToolExecutorStatefulAndStatelessDispatchAndLifecycle(t *testing.T) {
 
 	bridgeMu.Lock()
 	if len(bridgePaths) != 2 ||
-		bridgePaths[0] != "/v1/atespaces/xplane-topo2/actors/actor-01/suspend" ||
-		bridgePaths[1] != "/v1/atespaces/xplane-topo2/actors/actor-01/resume" {
+		bridgePaths[0] != "/v1/atespaces/topo2-agent/actors/actor-01/suspend" ||
+		bridgePaths[1] != "/v1/atespaces/topo2-agent/actors/actor-01/resume" {
 		t.Fatalf("unexpected bridge paths: %v", bridgePaths)
 	}
 	if bridgeAuth != "Bearer test-ate-jwt" {
@@ -145,7 +145,7 @@ func TestToolExecutorStatefulAndStatelessDispatchAndLifecycle(t *testing.T) {
 	bashReq, _ := json.Marshal(ToolExecRequest{
 		RequestID:   "req-bash",
 		SessionID:   "sess-1",
-		ActorID:     "xplane-topo2/actor-01",
+		ActorID:     "topo2-agent/actor-01",
 		TurnIndex:   1,
 		ToolName:    "Bash",
 		ArgsJSON:    `{"command":"pytest"}`,
@@ -179,7 +179,7 @@ func TestToolExecutorStatefulAndStatelessDispatchAndLifecycle(t *testing.T) {
 	searchReq, _ := json.Marshal(ToolExecRequest{
 		RequestID:   "req-search",
 		SessionID:   "sess-1",
-		ActorID:     "xplane-topo2/actor-01",
+		ActorID:     "topo2-agent/actor-01",
 		TurnIndex:   2,
 		ToolName:    "WebSearch",
 		ArgsJSON:    `{"query":"vllm kv offload"}`,
@@ -233,7 +233,7 @@ func TestActorActionMapsResourceExhaustedTo429AndNotFoundTo404(t *testing.T) {
 	defer bridgeSrv.Close()
 
 	srv, err := NewServer(Config{
-		Atespace:         "xplane-topo2",
+		Atespace:         "topo2-agent",
 		AtenetURL:        bridgeSrv.URL,
 		StatelessPoolURL: bridgeSrv.URL,
 		ATEBridgeURL:     bridgeSrv.URL,
@@ -243,7 +243,7 @@ func TestActorActionMapsResourceExhaustedTo429AndNotFoundTo404(t *testing.T) {
 	}
 	defer srv.Close()
 
-	escaped := url.PathEscape("xplane-topo2/actor-full")
+	escaped := url.PathEscape("topo2-agent/actor-full")
 	recPre := httptest.NewRecorder()
 	srv.ServeHTTP(recPre, httptest.NewRequest(http.MethodPost, "/v1/actors/"+escaped+"/prewarm", bytes.NewBufferString(`{"session_id":"s1"}`)))
 	if recPre.Code != http.StatusTooManyRequests {
@@ -286,19 +286,25 @@ func TestToolExecutorEmptyStatelessPoolRoutesToActor(t *testing.T) {
 	defer cbSrv.Close()
 
 	srv, err := NewServer(Config{
-		Atespace:     "xplane-topo2",
-		AtenetURL:    atenetSrv.URL,
-		ATEBridgeURL: atenetSrv.URL,
+		Atespace:  "topo2-agent",
+		AtenetURL: atenetSrv.URL,
 	})
 	if err != nil {
-		t.Fatalf("NewServer with empty StatelessPoolURL: %v", err)
+		t.Fatalf("NewServer with empty StatelessPoolURL and ATEBridgeURL: %v", err)
 	}
 	defer srv.Close()
+
+	// Suspend fails hard with 503 when ATEBridgeURL is not configured.
+	suspRec := httptest.NewRecorder()
+	srv.ServeHTTP(suspRec, httptest.NewRequest(http.MethodPost, "/v1/actors/"+url.PathEscape("topo2-agent/actor-01")+"/suspend", bytes.NewBufferString(`{"session_id":"sess-ws"}`)))
+	if suspRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("suspend without bridge status = %d, want 503", suspRec.Code)
+	}
 
 	reqBody, _ := json.Marshal(ToolExecRequest{
 		RequestID:   "req-ws",
 		SessionID:   "sess-ws",
-		ActorID:     "xplane-topo2/actor-01",
+		ActorID:     "topo2-agent/actor-01",
 		TurnIndex:   1,
 		ToolName:    "WebSearch",
 		ArgsJSON:    `{"query":"llm-d"}`,

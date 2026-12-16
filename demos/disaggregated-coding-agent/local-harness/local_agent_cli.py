@@ -8,15 +8,12 @@ Runs on the developer's local workstation (zero web UI):
   3. Verifies both the developer-friendly MCP tool names (run_sandbox_shell,
      read_sandbox_file, web_search_stateless) and a real multi-turn LLM + MCP
      coding loop hitting:
-       - Inference: POST xplane:8080/v1/chat/completions (sync-to-async ->
-         infer-gateway -> live 8x A100 Qwen/Qwen3-32B + O1 suspend + O2 Frame-1
-         prewarm + O3 stateless prewarm skip)
+       - Inference: POST infer-gateway:8080/v1/chat/completions -> llm-d router
        - Tools: MCP stdio -> mcp_bridge.py -> topo2-chat-gateway ->
-         xplane:8080/v1/tools/execute -> tool-executor -> live gVisor
-         topo2-exec-actor (SPIFFE mTLS) or topo2-stateless-pool (O3) + O4 KV
-         archive/prefetch!
-  4. Captures exact before/after xplane:9090/v1alpha/metrics deltas and verifies
-     zero fail-open control errors.
+         tool-executor:8080/v1/tools/execute -> live gVisor topo2-exec-actor
+         over SPIFFE mTLS
+  4. Captures exact before/after infer-gateway and tool-executor metrics deltas
+     and verifies zero upstream errors.
 """
 
 from __future__ import annotations
@@ -164,26 +161,29 @@ def run_e2e(args: argparse.Namespace) -> None:
     bridge_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_bridge.py")
 
     print("=" * 78)
-    print("Topology 2 Version 1: Local Native CLI -> Remote GKE Cloud Sandbox [LIVE-GKE]")
+    print("Topology 2 Stage 1: Local Native CLI -> Remote GKE Cloud Sandbox [LIVE-GKE]")
     print("=" * 78)
-    print(f"Timestamp (UTC) : {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}")
-    print(f"Session ID      : {session_id}")
-    print(f"Target Actor    : {actor_id}")
-    print(f"xplane Data URL : {args.xplane_url} (port-forwarded to xplane.xplane-topo2.svc:8080)")
-    print(f"xplane Admin URL: {args.xplane_admin_url} (port-forwarded to xplane.xplane-topo2.svc:9090)")
-    print(f"Tool Bridge URL : {args.tool_gateway_url} (port-forwarded to topo2-chat-gateway:8080)")
-    print(f"Upstream Model  : {args.model}")
+    print(f"Timestamp (UTC)   : {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}")
+    print(f"Session ID        : {session_id}")
+    print(f"Target Actor      : {actor_id}")
+    print(f"Infer Gateway URL : {args.infer_url} (port-forwarded to infer-gateway:8080)")
+    print(f"Tool Gateway URL  : {args.tool_gateway_url} (port-forwarded to topo2-chat-gateway:8080)")
+    print(f"Tool Executor URL : {args.tool_executor_url or 'n/a'} (port-forwarded to tool-executor:8080)")
+    print(f"Upstream Model    : {args.model}")
     print()
 
-    # 1. Verify xplane config & capture baseline metrics.
-    _, _, cfg = http_json("GET", f"{args.xplane_admin_url}/v1alpha/config")
-    _, _, metrics_before = http_json("GET", f"{args.xplane_admin_url}/v1alpha/metrics")
-    print("[1/5] Live xplane Optimization Config:")
+    # 1. Verify infer-gateway / tool-executor config & capture baseline metrics.
+    _, _, infer_cfg = http_json("GET", f"{args.infer_url}/v1alpha/config")
+    _, _, infer_before = http_json("GET", f"{args.infer_url}/v1/metrics")
+    _, _, gw_before = http_json("GET", f"{args.tool_gateway_url}/healthz")
+    tool_before: dict[str, Any] = {}
+    if args.tool_executor_url:
+        _, _, tool_before = http_json("GET", f"{args.tool_executor_url}/v1/metrics")
+    print("[1/5] Live Plane Config:")
     print(
-        f"      O1 suspend={cfg.get('actor_suspend_on_llm_wait')} | "
-        f"O2 frame1={cfg.get('frame1_tool_prewarm')} (mode={cfg.get('prewarm_mode')}) | "
-        f"O3 stateless={cfg.get('stateless_tool_routing')} | "
-        f"O4 kv_offload={cfg.get('kv_offload_on_tool_wait')}"
+        f"      infer-gateway: pubsub={infer_cfg.get('pubsub_enabled')} | "
+        f"stream={infer_cfg.get('stream_enabled')} | "
+        f"kv_offload={infer_cfg.get('kv_offload_enabled')}"
     )
     print()
 
@@ -236,9 +236,9 @@ def run_e2e(args: argparse.Namespace) -> None:
     print()
 
     # 4. Run full multi-turn local harness loop:
-    #    Local CLI -> xplane:8080/v1/chat/completions (Qwen/Qwen3-32B)
-    #    Local CLI -> MCP stdio (canonical Bash/Read/WebSearch for O2 Frame-1) -> xplane:8080/v1/tools/execute
-    print("[4/5] Running Live Multi-Turn Local Harness Session (xplane Sync-to-Async + MCP stdio):")
+    #    Local CLI -> infer-gateway:8080/v1/chat/completions (Qwen/Qwen3-32B)
+    #    Local CLI -> MCP stdio -> topo2-chat-gateway -> tool-executor:8080/v1/tools/execute
+    print("[4/5] Running Live Multi-Turn Local Harness Session (infer-gateway + MCP stdio -> tool-executor):")
     mcp = MCPStdioClient(
         [
             sys.executable,
@@ -248,6 +248,8 @@ def run_e2e(args: argparse.Namespace) -> None:
             args.tool_gateway_url,
             "--session-id",
             session_id,
+            "--atespace",
+            args.atespace,
             "--actor-id",
             actor_id,
         ]
@@ -260,7 +262,7 @@ def run_e2e(args: argparse.Namespace) -> None:
         mcp.initialize()
         mcp_tools = mcp.list_tools()
         openai_tools = mcp_tools_to_openai(mcp_tools)
-        print(f"      Registered canonical MCP tools for O2 Frame-1: {[t['name'] for t in mcp_tools]}")
+        print(f"      Registered MCP tools: {[t['name'] for t in mcp_tools]}")
         print()
 
         messages: list[dict[str, Any]] = [
@@ -282,17 +284,16 @@ def run_e2e(args: argparse.Namespace) -> None:
                 "in the remote gVisor sandbox. Wait for the result before summarizing."
             ),
             (
-                "Step 2: Now call `WebSearch` with query `'xplane topology 2 stateless pool'` "
-                "to test O3 stateless routing without waking the gVisor sandbox."
+                "Step 2: Now call `WebSearch` with query `'llm-d disaggregated coding agent'` "
+                "to test tool routing through tool-executor."
             ),
             (
                 "Step 3: Now call `Read` on `/workspace/v1_proof.txt` to verify that our "
-                "gVisor sandbox filesystem persisted cleanly across mid-turn O1 suspend "
-                "and O2 Frame-1 restore, then give a concise final summary."
+                "gVisor sandbox filesystem persisted cleanly across turns, then give a concise final summary."
             ),
         ]
 
-        xplane_headers = {
+        infer_headers = {
             "X-Agent-Session-Id": session_id,
             "Ate-Target-Actor": actor_id,
             "X-Actor-Role": "tool-executor",
@@ -317,14 +318,14 @@ def run_e2e(args: argparse.Namespace) -> None:
                 t_llm = time.monotonic()
                 status, resp_hdrs, comp = http_json(
                     "POST",
-                    f"{args.xplane_url}/v1/chat/completions",
+                    f"{args.infer_url}/v1/chat/completions",
                     infer_body,
-                    headers=xplane_headers,
+                    headers=infer_headers,
                     timeout_s=180.0,
                 )
                 llm_ms = (time.monotonic() - t_llm) * 1000.0
                 if status != 200:
-                    raise RuntimeError(f"xplane /v1/chat/completions HTTP {status}: {comp}")
+                    raise RuntimeError(f"infer-gateway /v1/chat/completions HTTP {status}: {comp}")
 
                 usage = comp.get("usage") or {}
                 p_tok = int(usage.get("prompt_tokens") or 0)
@@ -336,12 +337,11 @@ def run_e2e(args: argparse.Namespace) -> None:
                 assistant_msg = choice.get("message") or {}
                 tool_calls = assistant_msg.get("tool_calls") or []
                 wait_est = resp_hdrs.get("x-llm-wait-estimate-ms", "n/a")
-                bridge_mode = resp_hdrs.get("x-cpo-bridge-mode", "sync-to-async")
 
                 print(
                     f"  [LLM #{llm_call_idx}] HTTP 200 ({llm_ms:.1f} ms | "
                     f"prompt={p_tok} tok, completion={c_tok} tok | "
-                    f"X-LLM-Wait-Estimate-Ms={wait_est} | bridge={bridge_mode})"
+                    f"X-LLM-Wait-Estimate-Ms={wait_est})"
                 )
 
                 messages.append(assistant_msg)
@@ -406,66 +406,53 @@ def run_e2e(args: argparse.Namespace) -> None:
     finally:
         mcp.close()
 
-    # Wait briefly for any trailing async O1/O4 control ops to settle in metrics.
-    time.sleep(1.5)
-    _, _, metrics_after = http_json("GET", f"{args.xplane_admin_url}/v1alpha/metrics")
+    # Wait briefly for any trailing callbacks to settle in metrics.
+    time.sleep(1.0)
+    _, _, infer_after = http_json("GET", f"{args.infer_url}/v1/metrics")
+    _, _, gw_after = http_json("GET", f"{args.tool_gateway_url}/healthz")
+    tool_after: dict[str, Any] = {}
+    if args.tool_executor_url:
+        _, _, tool_after = http_json("GET", f"{args.tool_executor_url}/v1/metrics")
 
-    tracked_keys = [
-        "sync_requests_bridged",
-        "tool_requests_proxied",
-        "actor_suspends_triggered",
-        "actor_prewarms_triggered",
-        "stateless_prewarms_skipped",
-        "kv_offloads_triggered",
-        "kv_prefetches_triggered",
-        "control_errors_fail_open",
-    ]
-    deltas = {
-        k: int(metrics_after.get(k, 0)) - int(metrics_before.get(k, 0))
-        for k in tracked_keys
-    }
+    infer_req_delta = (
+        int(infer_after.get("stream_requests", 0))
+        + int(infer_after.get("pubsub_published", 0))
+        - int(infer_before.get("stream_requests", 0))
+        - int(infer_before.get("pubsub_published", 0))
+    )
+    infer_err_delta = (
+        int(infer_after.get("stream_errors", 0))
+        + int(infer_after.get("pubsub_publish_errors", 0))
+        - int(infer_before.get("stream_errors", 0))
+        - int(infer_before.get("pubsub_publish_errors", 0))
+    )
+    gw_tool_delta = int(gw_after.get("tool_calls_total", 0)) - int(gw_before.get("tool_calls_total", 0))
+    gw_err_delta = int(gw_after.get("errors_total", 0)) - int(gw_before.get("errors_total", 0))
 
-    print("[5/5] Live xplane:9090/v1alpha/metrics Delta (Before -> After):")
+    print("[5/5] Live Plane Metrics Delta (Before -> After):")
     print(f"      Total tokens: prompt={total_prompt_tokens}, completion={total_completion_tokens}")
-    for k in tracked_keys:
-        print(
-            f"      {k:<28}: {metrics_before.get(k, 0):>5} -> {metrics_after.get(k, 0):>5} "
-            f"(delta = +{deltas[k]})"
-        )
-    print(
-        f"      p50_proxy_hop_ms            : {metrics_after.get('p50_proxy_hop_ms')} ms "
-        f"(p95 = {metrics_after.get('p95_proxy_hop_ms')} ms)"
-    )
-    print(
-        f"      breakers                    : infer={metrics_after.get('infer_breaker', {}).get('state')}, "
-        f"tool={metrics_after.get('tool_breaker', {}).get('state')}"
-    )
+    print(f"      infer-gateway requests delta : +{infer_req_delta} (errors=+{infer_err_delta})")
+    print(f"      chat-gateway tools delta     : +{gw_tool_delta} (errors=+{gw_err_delta})")
+    if tool_after:
+        te_stateful_delta = int(tool_after.get("tools_stateful", 0)) - int(tool_before.get("tools_stateful", 0))
+        te_cb_err_delta = int(tool_after.get("callback_errors", 0)) - int(tool_before.get("callback_errors", 0))
+        print(f"      tool-executor stateful delta : +{te_stateful_delta} (callback_errors=+{te_cb_err_delta})")
     print()
 
     # Strict live verification assertions (fail hard if any plane was bypassed!).
-    o1_enabled = bool(args.require_cross_plane_opts or cfg.get("actor_suspend_on_llm_wait"))
-    o2_enabled = bool(args.require_cross_plane_opts or cfg.get("frame1_tool_prewarm"))
-    o3_enabled = bool(args.require_cross_plane_opts or cfg.get("stateless_tool_routing"))
-
     failures: list[str] = []
-    if deltas["sync_requests_bridged"] < 3:
-        failures.append(f"expected sync_requests_bridged delta >= 3, got {deltas['sync_requests_bridged']}")
-    if deltas["tool_requests_proxied"] < 3:
-        failures.append(f"expected tool_requests_proxied delta >= 3, got {deltas['tool_requests_proxied']}")
-    if o1_enabled and deltas["actor_suspends_triggered"] < 1:
-        failures.append(f"expected O1 actor_suspends_triggered delta >= 1, got {deltas['actor_suspends_triggered']}")
-    if o2_enabled and deltas["actor_prewarms_triggered"] < 1:
-        failures.append(f"expected O2 actor_prewarms_triggered delta >= 1, got {deltas['actor_prewarms_triggered']}")
-    if o3_enabled and deltas["stateless_prewarms_skipped"] < 1:
-        failures.append(f"expected O3 stateless_prewarms_skipped delta >= 1, got {deltas['stateless_prewarms_skipped']}")
-    if deltas["control_errors_fail_open"] != 0:
-        failures.append(f"expected 0 fail-open control errors, got {deltas['control_errors_fail_open']}")
+    if infer_req_delta < 3:
+        failures.append(f"expected infer-gateway request delta >= 3, got {infer_req_delta}")
+    if infer_err_delta != 0:
+        failures.append(f"expected 0 infer-gateway errors, got {infer_err_delta}")
+    if gw_tool_delta < 3:
+        failures.append(f"expected chat-gateway tool_calls_total delta >= 3, got {gw_tool_delta}")
+    if gw_err_delta != 0:
+        failures.append(f"expected 0 chat-gateway errors, got {gw_err_delta}")
     if not any("4.19.0-gvisor" in str(t.get("output", "")) for t in turn_summaries):
         failures.append("missing live 4.19.0-gvisor kernel output from Bash tool call")
     if not any("topo2-v1-state-persisted" in str(t.get("output", "")) for t in turn_summaries):
         failures.append("missing persisted /workspace/v1_proof.txt content from Read tool call")
-    if o3_enabled and not any(t.get("route_target") == "stateless-pod-pool" for t in turn_summaries):
-        failures.append("missing stateless-pod-pool execution from WebSearch tool call")
 
     if failures:
         print("VERIFICATION FAILED:")
@@ -473,30 +460,24 @@ def run_e2e(args: argparse.Namespace) -> None:
             print(f"  - {f}")
         sys.exit(1)
 
-    print("VERIFICATION PASSED: Live Version 1 Local CLI -> Cloud Dual-Plane E2E Verified!")
-    print("  - Real xplane Sync-to-Async /v1/chat/completions -> 8x A100 Qwen/Qwen3-32B")
-    print("  - Real MCP stdio bridge -> xplane /v1/tools/execute -> gVisor actor + stateless pool")
-    print("  - Real O1 suspend + O2 Frame-1 pre-warm + O3 stateless bypass + persisted /workspace state")
-    print("  - Zero fail-open control errors, zero circuit breaker trips")
+    print("VERIFICATION PASSED: Live Stage 1 Local CLI -> Cloud Dual-Plane E2E Verified!")
+    print("  - Real infer-gateway /v1/chat/completions -> llm-d Qwen/Qwen3-32B")
+    print("  - Real MCP stdio bridge -> topo2-chat-gateway -> tool-executor -> gVisor actor")
+    print("  - Persisted /workspace state verified with zero upstream errors")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Live Version 1 local harness E2E runner.")
-    parser.add_argument("--xplane-url", default="http://127.0.0.1:18080")
-    parser.add_argument("--xplane-admin-url", default="http://127.0.0.1:19090")
+    parser = argparse.ArgumentParser(description="Live Stage 1 local harness E2E runner.")
+    parser.add_argument("--infer-url", default="http://127.0.0.1:18080")
     parser.add_argument("--tool-gateway-url", default="http://127.0.0.1:18081")
-    parser.add_argument("--atespace", default="xplane-topo2")
+    parser.add_argument("--tool-executor-url", default="")
+    parser.add_argument("--atespace", default="topo2-agent")
     parser.add_argument(
         "--session-id",
         default=f"local-cli-e2e-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}",
     )
     parser.add_argument("--actor-id", default="")
     parser.add_argument("--model", default="Qwen/Qwen3-32B")
-    parser.add_argument(
-        "--require-cross-plane-opts",
-        action="store_true",
-        help="Require O1/O2/O3 metric deltas even if /v1alpha/config flags are disabled.",
-    )
     args = parser.parse_args()
     run_e2e(args)
 

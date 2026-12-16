@@ -22,11 +22,11 @@ COPY --from=builder /out/tool-executor /usr/local/bin/tool-executor
 USER 10001:10001
 
 ENV TOOL_EXECUTOR_ADDR=:8080 \
-    ATESPACE=xplane-topo2 \
+    ATESPACE=topo2-agent \
     ATENET_URL=https://atenet-router.ate-system.svc:443 \
     ROUTER_CERT_DIR=/run/router-client \
     STATELESS_POOL_URL="" \
-    ATE_BRIDGE_URL=http://xplane.xplane-topo2.svc.cluster.local:8089 \
+    ATE_BRIDGE_URL="" \
     ATE_TOKEN_FILE=/var/run/ate/token
 
 EXPOSE 8080

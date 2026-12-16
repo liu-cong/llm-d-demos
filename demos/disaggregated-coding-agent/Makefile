@@ -18,7 +18,7 @@ help: ## Show available commands for this demo
 	@echo "Verification:"
 	@echo "  make verify     Run Go race tests, Python compile/unittest, dry-run & SPDX checks"
 	@echo ""
-	@echo "Live Cluster Deployment (Kubernetes + Agent Substrate + llm-d-async + xplane):"
+	@echo "Live Cluster Deployment (Kubernetes + Agent Substrate + llm-d-async):"
 	@echo "  make deploy     Deploy stack (FRONTEND=librechat|adk-web|kagent)"
 	@echo "  make teardown   Delete deployed workloads (FRONTEND=librechat|adk-web|kagent)"
 	@echo "=============================================================================="

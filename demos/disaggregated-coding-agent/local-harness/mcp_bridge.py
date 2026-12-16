@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Zero-dependency local MCP bridge for Topology 2 (xplane -> gVisor actors).
+"""Zero-dependency local MCP bridge for Topology 2 (tool-executor -> gVisor actors).
 
 Speaks standard MCP JSON-RPC 2.0 (protocolVersion 2024-11-05) over stdio
 (default, for OpenCode, Codex CLI, and Claude Code) or Streamable HTTP
 (--http 127.0.0.1:18090) and forwards tool calls over kubectl port-forward to
-topo2-chat-gateway -> xplane.xplane-topo2.svc:8080/v1/tools/execute (or directly
-to xplane when running inside a cluster/VPC with a reachable callback URL).
+topo2-chat-gateway -> tool-executor.topo2-agent.svc:8080/v1/tools/execute (or
+directly to tool-executor when running inside a cluster/VPC with a reachable
+callback URL).
 
 Zero mocks or stubs: every tool call executes inside a live Agent Substrate
-gVisor actor (topo2-exec-actor) or topo2-stateless-pool pod and fails hard on
-upstream errors.
+gVisor actor (topo2-exec-actor) and fails hard on upstream errors.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ import uuid
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {
-    "name": "xplane-topo2-mcp-bridge",
+    "name": "topo2-mcp-bridge",
     "version": "1.0.0",
 }
 
@@ -61,7 +61,7 @@ def build_tool_schemas(canonical_names: bool) -> list[dict[str, Any]]:
             "name": shell_name,
             "description": (
                 "Execute a shell command inside the remote gVisor sandbox actor "
-                "(/workspace) on GKE via xplane /v1/tools/execute."
+                "(/workspace) on GKE via tool-executor /v1/tools/execute."
             ),
             "inputSchema": {
                 "type": "object",
@@ -79,7 +79,7 @@ def build_tool_schemas(canonical_names: bool) -> list[dict[str, Any]]:
             "name": read_name,
             "description": (
                 "Read a file from /workspace inside the remote gVisor sandbox "
-                "actor on GKE via xplane /v1/tools/execute."
+                "actor on GKE via tool-executor /v1/tools/execute."
             ),
             "inputSchema": {
                 "type": "object",
@@ -96,8 +96,7 @@ def build_tool_schemas(canonical_names: bool) -> list[dict[str, Any]]:
         {
             "name": search_name,
             "description": (
-                "Run a stateless documentation search on topo2-stateless-pool via "
-                "xplane O3 stateless routing without waking the gVisor actor."
+                "Run a documentation search via tool-executor /v1/tools/execute."
             ),
             "inputSchema": {
                 "type": "object",
@@ -115,7 +114,7 @@ def build_tool_schemas(canonical_names: bool) -> list[dict[str, Any]]:
 
 
 class _DirectCallbackHub:
-    """In-process callback listener used only in --direct-xplane-url mode."""
+    """In-process callback listener used only in --direct-tool-url mode."""
 
     def __init__(self, bind_host: str, bind_port: int) -> None:
         self._lock = threading.Lock()
@@ -151,7 +150,7 @@ class _DirectCallbackHub:
         self._server = ThreadingHTTPServer((bind_host, bind_port), _Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(
-            target=self._server.serve_forever, name="xplane-direct-cb", daemon=True
+            target=self._server.serve_forever, name="topo2-direct-cb", daemon=True
         )
         self._thread.start()
 
@@ -175,7 +174,7 @@ class _DirectCallbackHub:
 
 
 class Topo2MCPBridge:
-    """Forwards MCP tools/call requests to live xplane Topology 2 execution."""
+    """Forwards MCP tools/call requests to live Topology 2 tool execution."""
 
     def __init__(
         self,
@@ -186,12 +185,12 @@ class Topo2MCPBridge:
         atespace: str,
         timeout_s: float,
         canonical_names: bool,
-        direct_xplane_url: str = "",
+        direct_tool_url: str = "",
         callback_base_url: str = "",
         callback_bind: str = "0.0.0.0:18099",
     ) -> None:
         self.tool_gateway_url = tool_gateway_url.rstrip("/")
-        self.direct_xplane_url = direct_xplane_url.rstrip("/")
+        self.direct_tool_url = direct_tool_url.rstrip("/")
         self.callback_base_url = callback_base_url.rstrip("/")
         self.session_id = session_id
         self.atespace = atespace
@@ -201,10 +200,10 @@ class Topo2MCPBridge:
         self._turn_lock = threading.Lock()
         self._turn_index = 0
         self._cb_hub: _DirectCallbackHub | None = None
-        if self.direct_xplane_url:
+        if self.direct_tool_url:
             if not self.callback_base_url:
                 raise ValueError(
-                    "--callback-base-url is required when --direct-xplane-url is set"
+                    "--callback-base-url is required when --direct-tool-url is set"
                 )
             host, port_s = callback_bind.rsplit(":", 1)
             self._cb_hub = _DirectCallbackHub(host, int(port_s))
@@ -253,7 +252,7 @@ class Topo2MCPBridge:
         }
         t0 = time.monotonic()
 
-        if self.direct_xplane_url:
+        if self.direct_tool_url:
             assert self._cb_hub is not None
             req_id = f"mcp-{canonical.lower()}-{uuid.uuid4().hex[:10]}"
             ev = self._cb_hub.register(req_id)
@@ -270,17 +269,17 @@ class Topo2MCPBridge:
                 ),
             }
             status, ack = self._post_json(
-                f"{self.direct_xplane_url}/v1/tools/execute", payload, headers
+                f"{self.direct_tool_url}/v1/tools/execute", payload, headers
             )
             if status != 202:
                 self._cb_hub.pop(req_id)
                 raise RuntimeError(
-                    f"xplane /v1/tools/execute returned HTTP {status}: {ack}"
+                    f"tool-executor /v1/tools/execute returned HTTP {status}: {ack}"
                 )
             if not ev.wait(timeout=self.timeout_s):
                 self._cb_hub.pop(req_id)
                 raise TimeoutError(
-                    f"timed out after {self.timeout_s:.1f}s waiting for xplane callback {req_id}"
+                    f"timed out after {self.timeout_s:.1f}s waiting for tool-executor callback {req_id}"
                 )
             result = self._cb_hub.pop(req_id)
             if result is None:
@@ -411,7 +410,7 @@ def run_http(bridge: Topo2MCPBridge, listen: str) -> None:
                         "service": SERVER_INFO["name"],
                         "session_id": bridge.session_id,
                         "actor_id": bridge.actor_id,
-                        "target": bridge.direct_xplane_url or bridge.tool_gateway_url,
+                        "target": bridge.direct_tool_url or bridge.tool_gateway_url,
                     }
                 ).encode("utf-8")
                 self.send_response(200)
@@ -461,7 +460,7 @@ def run_http(bridge: Topo2MCPBridge, listen: str) -> None:
 
     srv = ThreadingHTTPServer((host, port), _MCPHTTPHandler)
     sys.stderr.write(
-        f"xplane-topo2 MCP HTTP bridge listening on http://{host}:{port}/mcp "
+        f"topo2 MCP HTTP bridge listening on http://{host}:{port}/mcp "
         f"(session={bridge.session_id}, actor={bridge.actor_id})\n"
     )
     srv.serve_forever()
@@ -469,22 +468,22 @@ def run_http(bridge: Topo2MCPBridge, listen: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Local MCP bridge forwarding tools to live xplane Topology 2 on GKE."
+        description="Local MCP bridge forwarding tools to live Topology 2 tool-executor on GKE."
     )
     parser.add_argument(
         "--tool-gateway-url",
         default=os.environ.get("TOPO2_TOOL_GATEWAY_URL", "http://127.0.0.1:18081"),
-        help="Sync tool bridge URL (kubectl port-forward to topo2-chat-gateway:8080 -> xplane:8080/v1/tools/execute).",
+        help="Sync tool bridge URL (kubectl port-forward to topo2-chat-gateway:8080 -> tool-executor:8080/v1/tools/execute).",
     )
     parser.add_argument(
-        "--direct-xplane-url",
-        default=os.environ.get("TOPO2_DIRECT_XPLANE_URL", ""),
-        help="Optional direct xplane URL (for in-cluster/VPC mode where xplane can dial --callback-base-url).",
+        "--direct-tool-url",
+        default=os.environ.get("TOPO2_DIRECT_TOOL_URL", ""),
+        help="Optional direct tool-executor URL (for in-cluster/VPC mode where tool-executor can dial --callback-base-url).",
     )
     parser.add_argument(
         "--callback-base-url",
         default=os.environ.get("TOPO2_CALLBACK_BASE_URL", ""),
-        help="Cluster-reachable callback base URL for --direct-xplane-url mode.",
+        help="Cluster-reachable callback base URL for --direct-tool-url mode.",
     )
     parser.add_argument(
         "--callback-bind",
@@ -494,11 +493,11 @@ def main() -> None:
     parser.add_argument(
         "--session-id",
         default=os.environ.get("TOPO2_SESSION_ID", "local-dev-session-01"),
-        help="X-Agent-Session-Id shared with xplane inference calls.",
+        help="X-Agent-Session-Id shared with inference calls.",
     )
     parser.add_argument(
         "--atespace",
-        default=os.environ.get("TOPO2_ATESPACE", "xplane-topo2"),
+        default=os.environ.get("TOPO2_ATESPACE", "topo2-agent"),
         help="Agent Substrate atespace name.",
     )
     parser.add_argument(
@@ -516,7 +515,7 @@ def main() -> None:
         "--canonical-names",
         action="store_true",
         default=os.environ.get("TOPO2_CANONICAL_NAMES", "").lower() in ("1", "true", "yes"),
-        help="Advertise tools as Bash/Read/WebSearch for xplane O2 Frame-1 stateful classification.",
+        help="Advertise tools as Bash/Read/WebSearch.",
     )
     parser.add_argument(
         "--http",
@@ -532,7 +531,7 @@ def main() -> None:
         atespace=args.atespace,
         timeout_s=args.timeout_s,
         canonical_names=args.canonical_names,
-        direct_xplane_url=args.direct_xplane_url,
+        direct_tool_url=args.direct_tool_url,
         callback_base_url=args.callback_base_url,
         callback_bind=args.callback_bind,
     )

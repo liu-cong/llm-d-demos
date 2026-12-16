@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Topology 2 ADK Agent wired to llm-d and xplane async tools."""
+"""Topology 2 ADK Agent wired to llm-d and tool-executor async gVisor tools."""
 
 from __future__ import annotations
 
@@ -22,8 +22,9 @@ import httpx
 
 LOGGER = logging.getLogger("topo2_agent")
 
-XPLANE_URL = os.environ.get(
-    "XPLANE_URL", "http://xplane.xplane-topo2.svc.cluster.local:8080"
+TOOL_EXECUTOR_URL = os.environ.get(
+    "TOOL_EXECUTOR_URL",
+    "http://tool-executor.topo2-agent.svc.cluster.local:8080",
 ).rstrip("/")
 LLM_API_BASE = os.environ.get(
     "LLM_API_BASE", "http://agent-substrate-epp.llm-d-agent-substrate.svc:80/v1"
@@ -31,7 +32,7 @@ LLM_API_BASE = os.environ.get(
 LLM_MODEL = os.environ.get("LLM_MODEL", "openai/Qwen/Qwen3-32B")
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "dummy")
 
-ATESPACE = os.environ.get("ATESPACE", "xplane-topo2")
+ATESPACE = os.environ.get("ATESPACE", "topo2-agent")
 ACTOR_TEMPLATE = os.environ.get("ACTOR_TEMPLATE", "topo2-exec-actor")
 ATE_API_ENDPOINT = os.environ.get("ATE_API_ENDPOINT", "api.ate-system.svc:443")
 ATE_TOKEN_FILE = os.environ.get("ATE_TOKEN_FILE", "/var/run/ate/token")
@@ -40,13 +41,13 @@ KUBECTL_ATE_BIN = os.environ.get("KUBECTL_ATE_BIN", "/usr/local/bin/kubectl-ate"
 CALLBACK_PORT = int(os.environ.get("ADK_CALLBACK_PORT", "18080"))
 CALLBACK_BASE_URL = os.environ.get(
     "ADK_CALLBACK_BASE_URL",
-    f"http://topo2-adk-web.xplane-topo2.svc.cluster.local:{CALLBACK_PORT}",
+    f"http://topo2-adk-web.topo2-agent.svc.cluster.local:{CALLBACK_PORT}",
 ).rstrip("/")
 TOOL_TIMEOUT_S = float(os.environ.get("TOOL_TIMEOUT_S", "120"))
 
 
 class _CallbackHub:
-    """In-process HTTP server receiving async /callbacks/tool deliveries from xplane."""
+    """In-process HTTP server receiving async /callbacks/tool deliveries."""
 
     def __init__(self, port: int) -> None:
         self._port = port
@@ -109,11 +110,11 @@ class _CallbackHub:
 
             server = ThreadingHTTPServer(("0.0.0.0", self._port), _Handler)
             server.daemon_threads = True
-            t = threading.Thread(target=server.serve_forever, name="xplane-adk-callbacks", daemon=True)
+            t = threading.Thread(target=server.serve_forever, name="topo2-adk-callbacks", daemon=True)
             t.start()
             self._server = server
             self._started = True
-            LOGGER.info("Started xplane ADK callback server on 0.0.0.0:%d", self._port)
+            LOGGER.info("Started topo2 ADK callback server on 0.0.0.0:%d", self._port)
 
     def register(self, req_id: str) -> asyncio.Future[dict[str, Any]]:
         self.ensure_started()
@@ -183,7 +184,7 @@ def _ensure_actor_sync(actor_name: str) -> None:
         _KNOWN_ACTORS.add(actor_name)
 
 
-async def _dispatch_xplane_tool(
+async def _dispatch_tool_executor(
     tool_name: str,
     args: dict[str, Any],
     *,
@@ -221,14 +222,14 @@ async def _dispatch_xplane_tool(
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
-                f"{XPLANE_URL}/v1/tools/execute",
+                f"{TOOL_EXECUTOR_URL}/v1/tools/execute",
                 json=payload,
                 headers=headers,
             )
         if resp.status_code != 202:
             _CALLBACK_HUB.cleanup(req_id)
             raise RuntimeError(
-                f"xplane /v1/tools/execute returned HTTP {resp.status_code}: {resp.text[:400]}"
+                f"tool-executor /v1/tools/execute returned HTTP {resp.status_code}: {resp.text[:400]}"
             )
 
         ack_headers = {
@@ -257,12 +258,12 @@ async def _dispatch_xplane_tool(
 
 
 async def run_sandbox_shell(command: str, tool_context: ToolContext) -> dict[str, Any]:
-    """Execute a shell command inside the isolated gVisor sandbox actor via xplane.
+    """Execute a shell command inside the isolated gVisor sandbox actor via tool-executor.
 
     Args:
         command: Shell command to run in /workspace inside the gVisor actor.
     """
-    return await _dispatch_xplane_tool(
+    return await _dispatch_tool_executor(
         "Bash",
         {"command": command},
         stateful=True,
@@ -271,12 +272,12 @@ async def run_sandbox_shell(command: str, tool_context: ToolContext) -> dict[str
 
 
 async def read_sandbox_file(path: str, tool_context: ToolContext) -> dict[str, Any]:
-    """Read a file inside the gVisor sandbox /workspace via xplane.
+    """Read a file inside the gVisor sandbox /workspace via tool-executor.
 
     Args:
         path: File path inside /workspace to read.
     """
-    return await _dispatch_xplane_tool(
+    return await _dispatch_tool_executor(
         "Read",
         {"path": path},
         stateful=True,
@@ -285,15 +286,15 @@ async def read_sandbox_file(path: str, tool_context: ToolContext) -> dict[str, A
 
 
 async def web_search_stateless(query: str, tool_context: ToolContext) -> dict[str, Any]:
-    """Run a stateless documentation search on topo2-stateless-pool via xplane.
+    """Run a documentation search via tool-executor.
 
     Args:
         query: Search query string.
     """
-    return await _dispatch_xplane_tool(
+    return await _dispatch_tool_executor(
         "WebSearch",
         {"query": query},
-        stateful=False,
+        stateful=True,
         tool_context=tool_context,
     )
 
@@ -311,14 +312,14 @@ root_agent = LlmAgent(
     ),
     description=(
         "Topology 2 Split-Plane Coding Agent backed by llm-d inference "
-        "and xplane gVisor sandbox execution."
+        "and Agent Substrate gVisor sandbox execution via tool-executor."
     ),
     instruction=(
-        "You are a Topology 2 Autonomous Coding Agent running on GKE with live xplane "
-        "split-plane tool execution. Use `run_sandbox_shell` for shell commands in the "
-        "gVisor sandbox, `read_sandbox_file` to read files in /workspace, and "
-        "`web_search_stateless` for documentation searches on the stateless pool. "
-        "Always report the exact command output and xplane route_target clearly."
+        "You are a Topology 2 Autonomous Coding Agent running on GKE with "
+        "split-plane tool execution via tool-executor. Use `run_sandbox_shell` for "
+        "shell commands in the gVisor sandbox, `read_sandbox_file` to read files in "
+        "/workspace, and `web_search_stateless` for documentation searches. "
+        "Always report the exact command output and route_target clearly."
     ),
     tools=[run_sandbox_shell, read_sandbox_file, web_search_stateless],
 )

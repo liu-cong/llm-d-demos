@@ -7,8 +7,8 @@ title: Disaggregated Coding Agent (Topology 2)
 summary: >
   Decoupled Brain/Hands Topology 2 coding agent connecting local CLI harnesses
   (OpenCode and Codex via MCP stdio) and cloud multi-user frontends (LibreChat,
-  google/adk-web, and kagent) through xplane to Cloud Pub/Sub + llm-d-async
-  inference and Agent Substrate gVisor tool actors.
+  google/adk-web, and kagent) directly to infer-gateway (Cloud Pub/Sub +
+  llm-d-async / llm-d-router) and tool-executor (Agent Substrate gVisor actors).
 status: experimental
 
 capabilities:
@@ -23,7 +23,7 @@ modes:
   live:
     supported: true
     reference_environment:
-      platform: "GKE 1.32+ with Agent Substrate (ate-api, atenet-router, gVisor runsc), Cloud Pub/Sub, llm-d-async v1.1.0, and xplane"
+      platform: "GKE 1.32+ with Agent Substrate (ate-api, atenet-router, gVisor runsc), Cloud Pub/Sub, and llm-d-async v1.1.0"
       accelerators:
         - "NVIDIA A100-SXM4-40GB GPUs"
       engines:

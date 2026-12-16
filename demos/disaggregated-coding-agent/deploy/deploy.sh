@@ -17,11 +17,11 @@ DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
 PROJECT_ID="${PROJECT_ID:-your-gcp-project-id}"
 CLUSTER_NAME="${CLUSTER_NAME:-your-gke-cluster}"
-NAMESPACE="${NAMESPACE:-xplane-topo2}"
+NAMESPACE="${NAMESPACE:-topo2-agent}"
 ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 KAGENT_VERSION="${KAGENT_VERSION:-0.10.7}"
-ATESPACE="${ATESPACE:-xplane-topo2}"
+ATESPACE="${ATESPACE:-topo2-agent}"
 ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-topo2-exec-actor}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 FRONTEND="${FRONTEND:-librechat}"
@@ -44,8 +44,6 @@ TOOL_EXECUTOR_IMAGE="${TOOL_EXECUTOR_IMAGE:-${IMAGE_REGISTRY}/topo2-tool-executo
 INFER_GATEWAY_IMAGE="${INFER_GATEWAY_IMAGE:-${IMAGE_REGISTRY}/topo2-infer-gateway:${IMAGE_TAG}}"
 CHAT_GATEWAY_IMAGE="${CHAT_GATEWAY_IMAGE:-${IMAGE_REGISTRY}/topo2-chat-gateway:${IMAGE_TAG}}"
 ADK_WEB_IMAGE="${ADK_WEB_IMAGE:-${IMAGE_REGISTRY}/topo2-adk-web:${IMAGE_TAG}}"
-XPLANE_IMAGE="${XPLANE_IMAGE:-${IMAGE_REGISTRY}/xplane:${IMAGE_TAG}}"
-ATEAPI_BRIDGE_IMAGE="${ATEAPI_BRIDGE_IMAGE:-${IMAGE_REGISTRY}/ateapi-http-bridge:${IMAGE_TAG}}"
 ATEWORKER_GVISOR_IMAGE="${ATEWORKER_GVISOR_IMAGE:-ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.0}"
 
 LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/danny-avila/librechat:latest}"
@@ -103,10 +101,10 @@ export PROJECT_ID CLUSTER_NAME NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE ATESPACE
 export EPP_URL ATE_API_ENDPOINT ATENET_ADDR
 export REQ_TOPIC REQ_SUB RES_TOPIC RES_SUB PUBSUB_SA_NAME PUBSUB_GSA_EMAIL
 export EXEC_ACTOR_IMAGE TOOL_EXECUTOR_IMAGE INFER_GATEWAY_IMAGE CHAT_GATEWAY_IMAGE ADK_WEB_IMAGE
-export XPLANE_IMAGE ATEAPI_BRIDGE_IMAGE ATEWORKER_GVISOR_IMAGE
+export ATEWORKER_GVISOR_IMAGE
 export LIBRECHAT_IMAGE MONGODB_IMAGE LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 
-VARS='${PROJECT_ID} ${CLUSTER_NAME} ${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${REQ_TOPIC} ${REQ_SUB} ${RES_TOPIC} ${RES_SUB} ${PUBSUB_SA_NAME} ${PUBSUB_GSA_EMAIL} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${CHAT_GATEWAY_IMAGE} ${ADK_WEB_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_BRIDGE_IMAGE} ${ATEWORKER_GVISOR_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
+VARS='${PROJECT_ID} ${CLUSTER_NAME} ${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${REQ_TOPIC} ${REQ_SUB} ${RES_TOPIC} ${RES_SUB} ${PUBSUB_SA_NAME} ${PUBSUB_GSA_EMAIL} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${CHAT_GATEWAY_IMAGE} ${ADK_WEB_IMAGE} ${ATEWORKER_GVISOR_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
 
 render_file() {
   local src="$1"
@@ -131,7 +129,7 @@ print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group
 BASE_MANIFESTS=(
   "${SCRIPT_DIR}/00-namespace-and-pool.yaml"
   "${SCRIPT_DIR}/01-llmd-async-and-gateway.yaml"
-  "${SCRIPT_DIR}/02-tool-executor-and-xplane.yaml"
+  "${SCRIPT_DIR}/02-tool-executor.yaml"
 )
 
 if [[ "${MODE}" == "dry-run" ]]; then
@@ -293,7 +291,6 @@ metadata:
 bindings:
   - role: editor
     members:
-      - user:system:serviceaccount:${NAMESPACE}:xplane
       - user:system:serviceaccount:${NAMESPACE}:tool-executor
       - user:system:serviceaccount:${NAMESPACE}:topo2-chat-gateway
       - user:system:serviceaccount:${NAMESPACE}:topo2-adk-web
@@ -334,9 +331,9 @@ else
   "${KATE[@]}" create actor-template -a "${ATESPACE}" -f "${TMP_DIR}/actor-template.json"
 fi
 
-echo "==> [5/5] Deploying inference plane, execution plane, xplane, and frontend (${FRONTEND})"
+echo "==> [5/5] Deploying inference plane, tool-executor, and frontend (${FRONTEND})"
 render_file "${SCRIPT_DIR}/01-llmd-async-and-gateway.yaml" | "${KCTL[@]}" apply -f -
-render_file "${SCRIPT_DIR}/02-tool-executor-and-xplane.yaml" | "${KCTL[@]}" apply -f -
+render_file "${SCRIPT_DIR}/02-tool-executor.yaml" | "${KCTL[@]}" apply -f -
 
 case "${FRONTEND}" in
   librechat)
