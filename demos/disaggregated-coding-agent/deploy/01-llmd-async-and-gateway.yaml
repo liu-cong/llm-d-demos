@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: Apache-2.0
+# Topology 2 Inference Plane: llm-d-async:v1.1.0 queue worker (Cloud Pub/Sub ->
+# llm-d EPP -> Pub/Sub results) plus infer-gateway adapter.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-d-async-config
+  namespace: ${NAMESPACE}
+  labels:
+    app: llm-d-async
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+data:
+  config.json: |
+    {
+      "project_id": "${PROJECT_ID}",
+      "result_topic_id": "${RES_TOPIC}",
+      "batch_size": 16,
+      "topics": [
+        {
+          "subscriber_id": "${REQ_SUB}",
+          "igw_base_url": "${EPP_URL}",
+          "request_path_url": "/v1/chat/completions",
+          "worker_pool_id": "default"
+        }
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-d-async
+  namespace: ${NAMESPACE}
+  labels:
+    app: llm-d-async
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: llm-d-async
+  template:
+    metadata:
+      labels:
+        app: llm-d-async
+        app.kubernetes.io/part-of: disaggregated-coding-agent
+    spec:
+      serviceAccountName: llm-d-async
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: llm-d-async
+          image: ghcr.io/llm-d/llm-d-async:v1.1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --transport=gcp-pubsub
+            - --transport-config-file=/etc/llm-d-async/config.json
+            - --concurrency=32
+            - --request-timeout=3m
+            - --metrics-endpoint-auth=false
+            - --metrics-backlog-poll-interval=0s
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/llm-d-async
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: llm-d-async-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: infer-gateway
+  namespace: ${NAMESPACE}
+  labels:
+    app: infer-gateway
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: infer-gateway
+  template:
+    metadata:
+      labels:
+        app: infer-gateway
+        app.kubernetes.io/part-of: disaggregated-coding-agent
+    spec:
+      serviceAccountName: infer-gateway
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: infer-gateway
+          image: "${INFER_GATEWAY_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --addr=:8080
+            - --pubsub-project=${PROJECT_ID}
+            - --req-topic=${REQ_TOPIC}
+            - --res-sub=${RES_SUB}
+            - --direct-stream-url=${EPP_URL}
+            - --default-model=${MODEL_NAME}
+            - --kv-offload-enabled=false
+            - --request-timeout=180s
+            - --pubsub-pullers=2
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: infer-gateway
+  namespace: ${NAMESPACE}
+  labels:
+    app: infer-gateway
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: infer-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

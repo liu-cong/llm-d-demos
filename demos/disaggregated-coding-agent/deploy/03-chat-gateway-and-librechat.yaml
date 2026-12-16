@@ -1,0 +1,319 @@
+# SPDX-License-Identifier: Apache-2.0
+# Topology 2 Interactive Chat Gateway (OpenAI + A2A) and LibreChat (MIT) + MongoDB.
+# Expects Secret `librechat-secrets` (`CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`,
+# `JWT_REFRESH_SECRET`) in `${NAMESPACE}` before deploying LibreChat.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: topo2-chat-gateway
+  namespace: ${NAMESPACE}
+  labels:
+    app: topo2-chat-gateway
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: topo2-chat-gateway
+  template:
+    metadata:
+      labels:
+        app: topo2-chat-gateway
+        app.kubernetes.io/part-of: disaggregated-coding-agent
+    spec:
+      serviceAccountName: topo2-chat-gateway
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: chat-gateway
+          image: "${CHAT_GATEWAY_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --addr=:8080
+            - --xplane-url=http://xplane.${NAMESPACE}.svc.cluster.local:8080
+            - --ate-bridge-url=http://xplane.${NAMESPACE}.svc.cluster.local:8089
+            - --ate-api-endpoint=${ATE_API_ENDPOINT}
+            - --ate-token-file=/var/run/ate/token
+            - --kubectl-ate-bin=/usr/local/bin/kubectl-ate
+            - --atespace=${ATESPACE}
+            - --actor-template=${ACTOR_TEMPLATE}
+            - --self-url=http://topo2-chat-gateway.${NAMESPACE}.svc.cluster.local:8080
+            - --public-url=http://topo2-chat-gateway.${NAMESPACE}.svc:8080
+            - --upstream-model=${MODEL_NAME}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: ate-api
+              mountPath: /var/run/ate
+              readOnly: true
+      volumes:
+        - name: ate-api
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: ca.crt
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  path: token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: topo2-chat-gateway
+  namespace: ${NAMESPACE}
+  labels:
+    app: topo2-chat-gateway
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: topo2-chat-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: librechat-mongodb
+  namespace: ${NAMESPACE}
+  labels:
+    app: librechat-mongodb
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: librechat-mongodb
+  template:
+    metadata:
+      labels:
+        app: librechat-mongodb
+        app.kubernetes.io/part-of: disaggregated-coding-agent
+    spec:
+      containers:
+        - name: mongodb
+          image: ${MONGODB_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mongo
+              containerPort: 27017
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: mongo-data
+              mountPath: /data/db
+      volumes:
+        - name: mongo-data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-mongodb
+  namespace: ${NAMESPACE}
+  labels:
+    app: librechat-mongodb
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: librechat-mongodb
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: mongo
+      protocol: TCP
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: librechat-topo2-config
+  namespace: ${NAMESPACE}
+  labels:
+    app: librechat-topo2
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+data:
+  librechat.yaml: |
+    version: 1.2.1
+    cache: true
+    endpoints:
+      custom:
+        - name: "Topology 2 Agent"
+          apiKey: "topo2-gateway-internal"
+          baseURL: "http://topo2-chat-gateway.${NAMESPACE}.svc:8080/v1"
+          models:
+            default: ["topo2-qwen3-32b-gvisor", "topo2-qwen3-32b-async"]
+            fetch: true
+          titleConvo: false
+          summarize: false
+          headers:
+            X-Session-Id: "{{LIBRECHAT_BODY_CONVERSATIONID}}"
+          modelDisplayLabel: "Topology 2 Agent"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: librechat-topo2
+  namespace: ${NAMESPACE}
+  labels:
+    app: librechat-topo2
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: librechat-topo2
+  template:
+    metadata:
+      labels:
+        app: librechat-topo2
+        app.kubernetes.io/part-of: disaggregated-coding-agent
+    spec:
+      containers:
+        - name: librechat
+          image: ${LIBRECHAT_IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3080
+              protocol: TCP
+          env:
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "3080"
+            - name: MONGO_URI
+              value: "mongodb://librechat-mongodb.${NAMESPACE}.svc.cluster.local:27017/LibreChat"
+            - name: DOMAIN_CLIENT
+              value: "${LIBRECHAT_DOMAIN_CLIENT}"
+            - name: DOMAIN_SERVER
+              value: "${LIBRECHAT_DOMAIN_SERVER}"
+            - name: NO_INDEX
+              value: "true"
+            - name: SEARCH
+              value: "false"
+            - name: ALLOW_EMAIL_LOGIN
+              value: "true"
+            - name: ALLOW_REGISTRATION
+              value: "true"
+            - name: ALLOW_SOCIAL_LOGIN
+              value: "false"
+            - name: ALLOW_SOCIAL_REGISTRATION
+              value: "false"
+            - name: ALLOW_PASSWORD_RESET
+              value: "false"
+            - name: ALLOW_UNVERIFIED_EMAIL_LOGIN
+              value: "true"
+            - name: CONFIG_PATH
+              value: "/app/librechat.yaml"
+            - name: TRUST_PROXY
+              value: "1"
+            - name: CREDS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: librechat-secrets
+                  key: CREDS_KEY
+            - name: CREDS_IV
+              valueFrom:
+                secretKeyRef:
+                  name: librechat-secrets
+                  key: CREDS_IV
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: librechat-secrets
+                  key: JWT_SECRET
+            - name: JWT_REFRESH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: librechat-secrets
+                  key: JWT_REFRESH_SECRET
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: config
+              mountPath: /app/librechat.yaml
+              subPath: librechat.yaml
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: librechat-topo2-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: librechat-topo2
+  namespace: ${NAMESPACE}
+  labels:
+    app: librechat-topo2
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: librechat-topo2
+  ports:
+    - name: http
+      port: 3080
+      targetPort: http
+      protocol: TCP

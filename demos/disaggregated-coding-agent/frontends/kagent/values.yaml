@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+# Helm values for kagent (v0.10.7, Apache-2.0) wired to Topology 2
+# (topo2-chat-gateway -> xplane -> llm-d-async -> llm-d + gVisor actors).
+
+rbac:
+  namespaces:
+    - ${KAGENT_NAMESPACE}
+
+database:
+  postgres:
+    bundled:
+      enabled: true
+      storage: 1Gi
+      storageClassName: standard-rwo
+
+providers:
+  default: openAI
+  openAI:
+    provider: OpenAI
+    model: "topo2-qwen3-32b-gvisor"
+    apiKeySecretRef: kagent-openai
+    apiKeySecretKey: OPENAI_API_KEY
+    apiKey: "topo2-xplane-local-key"
+    config:
+      baseUrl: "http://topo2-chat-gateway.${NAMESPACE}.svc:8080/v1"
+      timeout: 180
+
+# Disable stock cluster agents and external MCP tools so only Topology 2 runs
+# and no cluster-scoped RBAC collides with other kagent installations.
+kmcp:
+  enabled: false
+kagent-tools:
+  enabled: false
+grafana-mcp:
+  enabled: false
+k8s-agent:
+  enabled: false
+kgateway-agent:
+  enabled: false
+istio-agent:
+  enabled: false
+promql-agent:
+  enabled: false
+observability-agent:
+  enabled: false
+argo-rollouts-agent:
+  enabled: false
+helm-agent:
+  enabled: false
+cilium-policy-agent:
+  enabled: false
+cilium-manager-agent:
+  enabled: false
+cilium-debug-agent:
+  enabled: false

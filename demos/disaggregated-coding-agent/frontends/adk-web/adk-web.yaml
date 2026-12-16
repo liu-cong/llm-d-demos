@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: Apache-2.0
+# google/adk-web (Apache-2.0) running topo2_agent backed by llm-d and xplane.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: topo2-adk-web
+  namespace: ${ADK_NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: topo2-adk-web
+  namespace: ${ADK_NAMESPACE}
+  labels:
+    app: topo2-adk-web
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: topo2-adk-web
+  template:
+    metadata:
+      labels:
+        app: topo2-adk-web
+        app.kubernetes.io/part-of: disaggregated-coding-agent
+    spec:
+      serviceAccountName: topo2-adk-web
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: adk-web
+          image: "${ADK_WEB_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+            - name: callbacks
+              containerPort: 18080
+              protocol: TCP
+          env:
+            - name: XPLANE_URL
+              value: "http://xplane.${NAMESPACE}.svc.cluster.local:8080"
+            - name: LLM_API_BASE
+              value: "${EPP_URL}/v1"
+            - name: LLM_MODEL
+              value: "openai/${MODEL_NAME}"
+            - name: LLM_API_KEY
+              value: "dummy"
+            - name: ATESPACE
+              value: "${ATESPACE}"
+            - name: ACTOR_TEMPLATE
+              value: "${ACTOR_TEMPLATE}"
+            - name: ATE_API_ENDPOINT
+              value: "${ATE_API_ENDPOINT}"
+            - name: ATE_TOKEN_FILE
+              value: "/var/run/ate/token"
+            - name: KUBECTL_ATE_BIN
+              value: "/usr/local/bin/kubectl-ate"
+            - name: ADK_CALLBACK_PORT
+              value: "18080"
+            - name: ADK_CALLBACK_BASE_URL
+              value: "http://topo2-adk-web.${ADK_NAMESPACE}.svc.cluster.local:18080"
+          readinessProbe:
+            httpGet:
+              path: /list-apps
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /list-apps
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: ate-api
+              mountPath: /var/run/ate
+              readOnly: true
+      volumes:
+        - name: ate-api
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: ca.crt
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  path: token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: topo2-adk-web
+  namespace: ${ADK_NAMESPACE}
+  labels:
+    app: topo2-adk-web
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: topo2-adk-web
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      protocol: TCP
+    - name: callbacks
+      port: 18080
+      targetPort: callbacks
+      protocol: TCP
