@@ -19,10 +19,7 @@ capabilities:
 
 modes:
   simulator:
-    supported: true
-    command: "make -C demos/always-on-sandboxed-agent simulate"
-    port: 8090
-    requirements: "Python 3.10+ with aiohttp (or uv); no Kubernetes cluster required"
+    supported: false
   live:
     supported: true
     reference_environment:

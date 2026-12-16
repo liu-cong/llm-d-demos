@@ -1,6 +1,6 @@
 # Cloud-Hosted Always-On Sandboxed Agent
 
-> **Status:** Experimental | **Capabilities:** `session-aware-routing`, `precise-prefix-cache-routing`, `agentic-api`, `pod-snapshot` | **Modes:** Local Simulator + Live Cluster (Reference Environment)
+> **Status:** Experimental | **Capabilities:** `session-aware-routing`, `precise-prefix-cache-routing`, `agentic-api`, `pod-snapshot` | **Modes:** Live Cluster (Reference Environment)
 
 An interactive cloud-hosted coding agent stack composed from five off-the-shelf building blocks (**LibreChat (MIT)**, **Agent Substrate**, unmodified **Hermes Agent** and **OpenCode** harnesses, **`llm-d-router` + `vLLM`**, and **Prometheus + Grafana**) bridged by a thin `633`-line headless Python **Session Router** (`session-router/server.py`). Each chat gets an isolated gVisor sandbox that automatically suspends to `0 vCPU / 0 GiB RAM` on user inactivity and resumes transparently on the next message.
 
@@ -14,37 +14,9 @@ An interactive cloud-hosted coding agent stack composed from five off-the-shelf 
   - **Automatic idle suspend and transparent on-demand resume (`IdleSuspender`):** Suspends idle `RUNNING` actors with `inflight == 0` after `IDLE_TIMEOUT_SECONDS` (default `60 s`) using race-free per-actor locking, while LibreChat serves past transcripts from MongoDB (`mongodb-data` PVC) with zero sandbox wakes. On the next message, `session-router` retries transient `503`/`504` wake responses while `atenet-router` restores the memory-faithful gVisor snapshot.
   - **Self-hosted open-weight inference via `llm-d`:** Routes multi-turn agent inference through `llm-d` prefix-cache-aware routing, tiered KV caching, and session-aware priority flow control (`x-llm-d-inference-objective`).
   - **Alternative open-source UIs:** Teams standardizing on CNCF A2A or Google ADK can alternatively front `session-router` with **kagent** (CNCF Sandbox, Apache-2.0) or **Google ADK Web** (Apache-2.0) via thin adapters.
-- **Deep dive:** Read the full architectural walkthrough and live E2E screenshots in [docs/blog_post_1_always_on_agent.md](docs/blog_post_1_always_on_agent.md).
 - **Upstream guides:**
   - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
   - [Optimized Baseline](https://github.com/llm-d/llm-d/tree/main/guides/optimized-baseline)
-
-## Quickstart (Simulator)
-
-Run the self-contained local simulator with no Kubernetes cluster or accelerators required (uses a local Python stdlib simulated sandbox actor and `session-router` in `LOCAL_DEMO_MODE=true`):
-
-```bash
-# From the repository root:
-make sim DEMO=always-on-sandboxed-agent
-
-# Or directly from this directory:
-make -C demos/always-on-sandboxed-agent simulate
-# Status & actor table: http://localhost:8090/
-```
-
-Try these steps once the simulator is running on `:8090`:
-
-1. Check router status and simulated mode metadata: `curl -s http://localhost:8090/ | python3 -m json.tool`
-2. List discovered harness templates: `curl -s http://localhost:8090/v1/models | python3 -m json.tool`
-3. Send a streaming chat turn with a session header and observe live tool-progress Markdown deltas:
-   ```bash
-   curl -N http://localhost:8090/v1/chat/completions \
-     -H 'Content-Type: application/json' \
-     -H 'X-Session-Id: demo-chat-1' \
-     -d '{"model":"hermes-interactive","stream":true,"messages":[{"role":"user","content":"Check repo status"}]}'
-   ```
-4. Inspect `GET http://localhost:8090/` to see the deterministic `agent-<hash>` entry transition to `RUNNING`, wait `IDLE_TIMEOUT_SECONDS` (or restart with `IDLE_TIMEOUT_SECONDS=10`), and confirm `IdleSuspender` transitions it to `SUSPENDED`.
-5. Point any OpenAI-compatible client (such as LibreChat configured with `X-Session-Id: {{LIBRECHAT_BODY_CONVERSATIONID}}`) at `http://localhost:8090/v1`.
 
 ## Live Cluster Deployment & Reference Environment
 
@@ -67,13 +39,13 @@ In your target namespace (`llm-d-agent-substrate` by default):
 4. Namespace label `ate.dev/api-access=true`, an Agent Substrate access policy granting `editor` on `${INTERACTIVE_ATESPACE}` to `user:system:serviceaccount:<namespace>:session-router`, and `spiffe://cluster.local/ns/<namespace>/sa/session-router` in `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist.
 5. Container image built from `session-router/Dockerfile` and pushed to your registry.
 
-### Deploy
+### Deploy (Default: LibreChat)
 
 ```bash
 # Preview rendered Kubernetes manifests offline without touching the cluster
 ./deploy/deploy.sh --dry-run
 
-# Deploy to your cluster
+# Deploy LibreChat + MongoDB + session-router to your cluster
 export IMAGE_REPO="your-registry.example.com/your-project/llmd-demos"
 export NAMESPACE="llm-d-agent-substrate"
 make -C demos/always-on-sandboxed-agent deploy
@@ -84,6 +56,24 @@ kubectl -n "${NAMESPACE}" port-forward svc/librechat 3080:3080
 ```
 
 Import `deploy/grafana-always-on-agent-dashboard.json` into Grafana to monitor `vLLM` prefix cache hit rate, TTFT, and Agent Substrate actor states.
+
+### Optional Alternative Frontends: `kagent` & Google ADK Web
+
+Because `session-router` speaks the standard OpenAI API, you can also attach **kagent** (CNCF Sandbox, Apache-2.0, `frontends/kagent/`) or **Google ADK Web** (Apache-2.0, `frontends/adk-web/`) on top of the deployed `session-router` service:
+
+- **kagent (`v0.10.7`, A2A BYO Agent CR + Helm):** `frontends/kagent/hermes_a2a_bridge.py` translates A2A v0.3 JSON-RPC (`message/send`, `message/stream`, `contextId -> X-Session-Id`) into OpenAI calls against `session-router`, deployed via `frontends/kagent/values.yaml` and `frontends/kagent/kagent-agent.yaml`:
+  ```bash
+  ./deploy/deploy.sh --frontend kagent --dry-run
+  make -C demos/always-on-sandboxed-agent deploy FRONTEND=kagent
+  kubectl -n "${KAGENT_NAMESPACE:-kagent}" port-forward svc/kagent-ui 8082:8080
+  ```
+- **Google ADK Web (`2.16.1`, `BaseAgent` wrapper):** `frontends/adk-web/always_on_agent/agent.py` wraps `session-router` (`ctx.session.id -> X-Session-Id`) inside a `BaseAgent` deployed via `frontends/adk-web/adk-web.yaml`:
+  ```bash
+  ./deploy/deploy.sh --frontend adk-web --dry-run
+  make -C demos/always-on-sandboxed-agent deploy FRONTEND=adk-web
+  kubectl -n "${ADK_NAMESPACE:-$NAMESPACE}" port-forward svc/adk-web 8083:8000
+  # Open http://localhost:8083/dev-ui/
+  ```
 
 ## Architecture
 
