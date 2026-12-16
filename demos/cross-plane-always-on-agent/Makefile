@@ -1,26 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 # ==============================================================================
-# Cross-Plane Always-On Agent Optimization Demo (Part 2)
+# Cross-Plane Always-On Agent Optimization Demo (Part 2 Delta Overlay)
 # Verification, Live Deployment & Benchmark Makefile
 # ==============================================================================
 
 SHELL := /bin/bash
 PYTHON ?= python3
+FRONTEND ?= librechat
+BASE_DIR ?= ../always-on-sandboxed-agent
 
-.PHONY: help verify deploy teardown benchmark
+.PHONY: help verify deploy deploy-overlay teardown benchmark
 
 help: ## Show available commands for this demo
 	@echo "=============================================================================="
-	@echo "  Cross-Plane Always-On Agent Optimization Demo (llm-d)"
+	@echo "  Cross-Plane Always-On Agent Optimization Demo (Part 2 Delta)"
 	@echo "=============================================================================="
 	@echo ""
+	@echo "Layers cross-plane additions (router-plugin, actor-shim, xplane CPO, bench)"
+	@echo "on top of Part 1 ($(BASE_DIR))."
+	@echo ""
 	@echo "Verification:"
-	@echo "  make verify     Run Go race tests, Python compile, manifest, JSON & SPDX checks"
+	@echo "  make verify          Run Go race tests, Python compile, manifest, JSON & SPDX checks"
 	@echo ""
 	@echo "Live Cluster Deployment & Capacity Benchmarks:"
-	@echo "  make deploy     Render and apply router-predictor-proxy, xplane CPO, and LibreChat"
-	@echo "  make benchmark  Run live fixed-capacity sweep (bench/run_live_gke_capacity_bench.py)"
-	@echo "  make teardown   Delete cross-plane demo workloads from NAMESPACE"
+	@echo "  make deploy          Deploy Part 1 ($(BASE_DIR), FRONTEND=$(FRONTEND)) + Part 2 overlay"
+	@echo "  make deploy-overlay  Deploy ONLY Part 2 overlay onto running Part 1 namespace"
+	@echo "  make benchmark       Run live fixed-capacity sweep (bench/run_live_gke_capacity_bench.py)"
+	@echo "  make teardown        Delete Part 2 cross-plane workloads from NAMESPACE"
 	@echo "=============================================================================="
 
 verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
@@ -35,7 +41,15 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  bench/generate_live_gke_charts.py \
 	  bench/test_ablation.py
 	@bash -n deploy/deploy.sh
-	@./deploy/deploy.sh --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 10, f"expected >=10 K8s objects, got {len(docs)}"'
+	@./deploy/deploy.sh --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) == 5, f"expected 5 cross-plane K8s objects, got {len(docs)}"'
+	@if [ -x "$(BASE_DIR)/deploy/deploy.sh" ]; then \
+	  for fe in librechat adk-web kagent; do \
+	    ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$$fe" --with-base --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 8, f"expected >=8 stacked K8s objects, got {len(docs)}"'; \
+	  done; \
+	  echo "OK: verified stacked --with-base --dry-run across librechat, adk-web, and kagent."; \
+	else \
+	  echo "INFO: Part 1 base not found at $(BASE_DIR); standalone Part 2 --dry-run validated (5 objects)."; \
+	fi
 	@$(PYTHON) -c 'import json, pathlib; \
 	  targets=[pathlib.Path("deploy/observability/grafana-cross-plane-dashboard.json"), *sorted(pathlib.Path("bench/results").glob("*.json"))]; \
 	  [json.loads(p.read_text(encoding="utf-8")) for p in targets]; \
@@ -52,10 +66,13 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  echo "INFO: aiohttp/httpx/pytest not installed in $(PYTHON); skipping Python async pytest suite (run with 'uv run --with aiohttp --with httpx --with pytest pytest actor-shim/test_cpo_retry_hook.py')."; \
 	fi
 
-deploy: ## Deploy cross-plane stack (router-predictor-proxy + xplane CPO + LibreChat)
-	./deploy/deploy.sh
+deploy: ## Deploy Part 1 base + Part 2 cross-plane overlay (router-predictor-proxy + xplane CPO)
+	./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$(FRONTEND)"
 
-teardown: ## Remove cross-plane demo workloads from NAMESPACE
+deploy-overlay: ## Deploy ONLY Part 2 cross-plane overlay onto a running Part 1 namespace
+	./deploy/deploy.sh --overlay-only
+
+teardown: ## Remove Part 2 cross-plane workloads from NAMESPACE
 	./deploy/deploy.sh --teardown
 
 benchmark: ## Run live fixed-capacity concurrent-session benchmark (requires live cluster)

@@ -7,7 +7,7 @@
 #     Substrate (`--in-actor-replay=true --prewarm-mode=open-loop-timer`).
 #   - Plane B: Mid-tool KV cache offload + prewarm via llm-d-router
 #     SessionControlAPI (`/v1alpha/sessions/{id}/{archive,prefetch}`).
-#   - Admin & observability APIs (`:9090`) consumed by `session-router`:
+#   - Admin & observability APIs (`:9090`) for Prometheus/Grafana and benchmark/admin tools:
 #     `GET/POST /v1alpha/config`, `GET /v1alpha/metrics`, `GET /v1alpha/events`.
 #
 # Aligned with `github.com/liu-cong/xplane/examples/in-actor-replay/xplane-topo1.yaml`.

@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Idempotent Kubernetes deployment script for the Cross-Plane Always-On Agent stack
-# (router-predictor-proxy, shared xplane CPO in Topology 1 mode, headless session-router,
-# MongoDB, and stock MIT-licensed LibreChat).
+# Idempotent Kubernetes deployment script for the Cross-Plane Always-On Agent
+# delta overlay (Part 2):
+#   - router-predictor-proxy (deploy/01-router-predictor.yaml)
+#   - shared xplane CPO in Topology 1 mode (deploy/02-cpo.yaml)
 #
-# Supports `--dry-run` (offline manifest render & check) and `--teardown`.
+# Reuses Part 1 (`../always-on-sandboxed-agent/`) for base manifests and frontends
+# (LibreChat MIT default, plus optional kagent or Google ADK Web).
+#
+# Supports `--base-dir <path>`, `--frontend librechat|kagent|adk-web`,
+# `--with-base`, `--overlay-only`, `--dry-run`, and `--teardown`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+BASE_DIR="${BASE_DIR:-${DEMO_DIR}/../always-on-sandboxed-agent}"
+BASE_DIR_EXPLICIT=0
+FRONTEND="${FRONTEND:-librechat}"
+WITH_BASE=0
+OVERLAY_ONLY=0
+MODE="apply"
 
 NAMESPACE="${NAMESPACE:-llm-d-agent-substrate}"
 INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
@@ -19,44 +32,117 @@ IMAGE_REPO="${IMAGE_REPO:-${IMAGE_REGISTRY:-your-registry.example.com/your-proje
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 ROUTER_PREDICTOR_IMAGE="${ROUTER_PREDICTOR_IMAGE:-${IMAGE_REPO}/router-predictor-proxy:${IMAGE_TAG}}"
 XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REPO}/xplane:v0.1.0}}"
-SESSION_ROUTER_IMAGE="${SESSION_ROUTER_IMAGE:-${IMAGE_REPO}/session-router:${IMAGE_TAG}}"
-LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/danny-avila/librechat:latest}"
-MONGODB_IMAGE="${MONGODB_IMAGE:-mongo:7}"
-LIBRECHAT_DOMAIN_CLIENT="${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:3080}"
-LIBRECHAT_DOMAIN_SERVER="${LIBRECHAT_DOMAIN_SERVER:-http://localhost:3080}"
 
 UPSTREAM_LLMD_URL="${UPSTREAM_LLMD_URL:-http://agent-substrate-epp.${NAMESPACE}.svc:80}"
 SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-http://agent-substrate-epp.${NAMESPACE}.svc:9002}"
 CPO_ACTOR_BACKEND="${CPO_ACTOR_BACKEND:-ateapi-http}"
 ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-https://api.ate-system.svc:443}"
-GATEWAY_ATE_API_ENDPOINT="${GATEWAY_ATE_API_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
 WAKE_URL_TEMPLATE="${WAKE_URL_TEMPLATE:-https://${ATENET_ADDR}/actors/%s/ready}"
-TRACELAB_DATASET_FILE="${TRACELAB_DATASET_FILE:-data/replay_sessions.jsonl}"
+TRACELAB_DATASET_FILE="${TRACELAB_DATASET_FILE:-${DEMO_DIR}/data/replay_sessions.jsonl}"
 
-MODE="apply"
-case "${1:-}" in
-  --dry-run) MODE="dry-run" ;;
-  --teardown) MODE="teardown" ;;
-  "") ;;
+usage() {
+  cat <<'EOF'
+Usage: deploy.sh [options]
+
+Deploy or preview the Part 2 cross-plane overlay (router-predictor-proxy + xplane CPO)
+layered on top of Part 1 (../always-on-sandboxed-agent/).
+
+Options:
+  --base-dir <path>                 Path to Part 1 demo (default: ../always-on-sandboxed-agent)
+  --frontend <librechat|kagent|adk-web>
+                                    Frontend passed to Part 1 base deploy (default: librechat)
+  --with-base                       Include Part 1 base manifests in --dry-run or --teardown
+  --overlay-only                    In apply mode, skip Part 1 deploy (requires Part 1 running)
+  --dry-run                         Render Kubernetes manifests to stdout without cluster access
+  --teardown                        Delete Part 2 cross-plane resources from NAMESPACE
+  -h, --help                        Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)
+      MODE="dry-run"
+      shift
+      ;;
+    --teardown)
+      MODE="teardown"
+      shift
+      ;;
+    --with-base)
+      WITH_BASE=1
+      shift
+      ;;
+    --overlay-only)
+      OVERLAY_ONLY=1
+      shift
+      ;;
+    --base-dir)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "ERROR: --base-dir requires a non-empty path" >&2
+        exit 1
+      fi
+      BASE_DIR="$2"
+      BASE_DIR_EXPLICIT=1
+      shift 2
+      ;;
+    --frontend)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "ERROR: --frontend requires a value (librechat|kagent|adk-web)" >&2
+        exit 1
+      fi
+      FRONTEND="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: unknown argument '$1' (run with --help for usage)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+case "${FRONTEND}" in
+  librechat|kagent|adk-web) ;;
   *)
-    echo "ERROR: unknown argument '${1}' (supported: --dry-run, --teardown)" >&2
+    echo "ERROR: unsupported FRONTEND '${FRONTEND}' (supported: librechat, kagent, adk-web)" >&2
     exit 1
     ;;
 esac
 
-export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE SESSION_ROUTER_IMAGE LIBRECHAT_IMAGE MONGODB_IMAGE
-export LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
-export UPSTREAM_LLMD_URL SESSION_CONTROL_URL WAKE_URL_TEMPLATE
-export CPO_ACTOR_BACKEND ATE_API_ENDPOINT GATEWAY_ATE_API_ENDPOINT ATENET_ADDR
-export INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
+if (( WITH_BASE == 1 && OVERLAY_ONLY == 1 )); then
+  echo "ERROR: --with-base and --overlay-only are mutually exclusive" >&2
+  exit 1
+fi
 
-VARS='${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${SESSION_ROUTER_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER} ${UPSTREAM_LLMD_URL} ${SESSION_CONTROL_URL} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_API_ENDPOINT} ${GATEWAY_ATE_API_ENDPOINT} ${ATENET_ADDR} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}'
+require_base_deploy() {
+  if [[ ! -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
+    echo "ERROR: Part 1 base deploy script not found at '${BASE_DIR}/deploy/deploy.sh'." >&2
+    echo "       Ensure demos/always-on-sandboxed-agent/ is checked out, pass --base-dir <path>," >&2
+    echo "       or deploy Part 1 first and pass --overlay-only." >&2
+    exit 1
+  fi
+}
+
+if (( BASE_DIR_EXPLICIT == 1 || WITH_BASE == 1 )); then
+  require_base_deploy
+fi
+
+export NAMESPACE INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
+export IMAGE_REPO IMAGE_TAG
+export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE
+export UPSTREAM_LLMD_URL SESSION_CONTROL_URL WAKE_URL_TEMPLATE
+export CPO_ACTOR_BACKEND ATE_API_ENDPOINT ATENET_ADDR
+
+VARS='${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${UPSTREAM_LLMD_URL} ${SESSION_CONTROL_URL} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_API_ENDPOINT} ${INTERACTIVE_ATESPACE}'
 
 MANIFESTS=(
   "${SCRIPT_DIR}/01-router-predictor.yaml"
   "${SCRIPT_DIR}/02-cpo.yaml"
-  "${SCRIPT_DIR}/03-librechat-and-session-router.yaml"
 )
 
 render_manifest() {
@@ -80,6 +166,9 @@ print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group
 }
 
 if [[ "${MODE}" == "dry-run" ]]; then
+  if (( WITH_BASE == 1 )); then
+    "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --dry-run
+  fi
   for manifest in "${MANIFESTS[@]}"; do
     echo "---"
     render_manifest "${manifest}"
@@ -95,17 +184,33 @@ for cmd in kubectl gzip; do
 done
 
 if [[ "${MODE}" == "teardown" ]]; then
-  echo "==> Removing cross-plane workloads from namespace ${NAMESPACE}..."
+  echo "==> Removing Part 2 cross-plane workloads from namespace ${NAMESPACE}..."
   for manifest in "${MANIFESTS[@]}"; do
     render_manifest "${manifest}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
   done
   kubectl -n "${NAMESPACE}" delete configmap tracelab-replay-dataset --ignore-not-found=true
+  if (( WITH_BASE == 1 )); then
+    echo "==> Removing Part 1 base workloads from ${BASE_DIR}..."
+    "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --teardown
+  fi
   exit 0
 fi
 
 if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
   echo "ERROR: cannot access namespace '${NAMESPACE}'. Create it or verify cluster auth first." >&2
   exit 1
+fi
+
+if (( OVERLAY_ONLY == 1 )); then
+  if ! kubectl -n "${NAMESPACE}" get svc session-router >/dev/null 2>&1; then
+    echo "ERROR: Part 1 prerequisite svc/session-router not found in namespace '${NAMESPACE}'." >&2
+    echo "       Deploy Part 1 (${BASE_DIR}) first, or omit --overlay-only." >&2
+    exit 1
+  fi
+else
+  require_base_deploy
+  echo "==> Deploying Part 1 base stack from ${BASE_DIR} (frontend=${FRONTEND})..."
+  "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}"
 fi
 
 if [[ -f "${TRACELAB_DATASET_FILE}" ]]; then
@@ -126,8 +231,10 @@ if [[ -f "${TRACELAB_DATASET_FILE}" ]]; then
   kubectl -n "${NAMESPACE}" create configmap tracelab-replay-dataset \
     --from-file=replay_sessions.jsonl.gz="${GZ_FILE}" \
     --dry-run=client -o yaml | kubectl apply -f -
-else
-  echo "WARNING: ${TRACELAB_DATASET_FILE} not found locally; assuming ConfigMap tracelab-replay-dataset already exists in ${NAMESPACE}." >&2
+elif ! kubectl -n "${NAMESPACE}" get configmap tracelab-replay-dataset >/dev/null 2>&1; then
+  echo "ERROR: ${TRACELAB_DATASET_FILE} not found locally and ConfigMap 'tracelab-replay-dataset' does not exist in '${NAMESPACE}'." >&2
+  echo "       Set TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl (or pre-create the ConfigMap)." >&2
+  exit 1
 fi
 
 for manifest in "${MANIFESTS[@]}"; do
@@ -135,13 +242,11 @@ for manifest in "${MANIFESTS[@]}"; do
   render_manifest "${manifest}" | kubectl -n "${NAMESPACE}" apply -f -
 done
 
-echo "==> Waiting for rollouts in ${NAMESPACE}..."
+echo "==> Waiting for Part 2 cross-plane rollouts in ${NAMESPACE}..."
 kubectl -n "${NAMESPACE}" rollout status deployment/router-predictor-proxy --timeout=120s
 kubectl -n "${NAMESPACE}" rollout status deployment/cpo --timeout=120s
-kubectl -n "${NAMESPACE}" rollout status deployment/mongodb --timeout=180s
-kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
-kubectl -n "${NAMESPACE}" rollout status deployment/librechat --timeout=180s
 
-echo "==> Deployment complete. Port-forward LibreChat with:"
-echo "    kubectl -n ${NAMESPACE} port-forward svc/librechat 3080:3080"
-echo "    Import Grafana dashboard: deploy/observability/grafana-cross-plane-dashboard.json"
+echo "==> Cross-plane overlay deployed in ${NAMESPACE}:"
+echo "    xplane CPO:            svc/cpo:8085 (data), svc/cpo:9090 (admin)"
+echo "    router-predictor-proxy: svc/router-predictor-proxy:8086"
+echo "    Grafana dashboard:     deploy/observability/grafana-cross-plane-dashboard.json"
