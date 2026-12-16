@@ -15,6 +15,7 @@ An end-to-end **Topology 2 (disaggregated split-plane)** coding agent demo where
     - **Google ADK Web (Apache-2.0):** Native ADK `LlmAgent` (`frontends/adk-web/topo2_agent/agent.py`) calling `llm-d` via LiteLLM and dispatching async `tool-executor` tools.
     - **kagent (CNCF Sandbox, Apache-2.0):** Declarative `Agent` CR (`frontends/kagent/kagent-topo2-agent.yaml`) connected to `topo2-chat-gateway`'s OpenAI and A2A v0.3 endpoints.
 - **Upstream guides:**
+  - [Agent Substrate](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
   - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
   - [Optimized Baseline](https://github.com/llm-d/llm-d/tree/main/guides/optimized-baseline)
 
@@ -35,15 +36,18 @@ An end-to-end **Topology 2 (disaggregated split-plane)** coding agent demo where
 
 ### Prerequisites
 
-1. A Kubernetes cluster running `llm-d` (`EPP_URL`), Agent Substrate (`ate-api`, `atenet-router`, gVisor node pool), and GKE Workload Identity (for `llm-d-async` Pub/Sub transport).
-2. Required environment variables (no hardcoded project IDs or registries):
+1. Deploy the upstream `llm-d` `agent-substrate` inference stack (referenced directly with zero duplicated modelserver or router YAMLs):
+   - **Model server:** [guides/agent-substrate/modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB default with `OffloadingConnector` Host-DRAM offload; optional TPU v7x GKE overlay). The Reference Environment table above reflects the `8x NVIDIA A100-SXM4-40GB` cluster used in our live captures.
+   - **Router:** [guides/agent-substrate/router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) (`agent-substrate.values.yaml` enabling `agent-identity`, `session-affinity-scorer`, `prefix-cache-scorer`, and `flowControl`, exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1`, which matches `deploy/deploy.sh`'s default `EPP_URL`).
+2. Install Agent Substrate (`ate-api`, `atenet-router`, gVisor node pool) and enable GKE Workload Identity (for `llm-d-async` Pub/Sub transport).
+3. Required environment variables (no hardcoded project IDs or registries):
    ```bash
    export PROJECT_ID="your-gcp-project-id"
    export CLUSTER_NAME="your-gke-cluster"
    export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
    export NAMESPACE="topo2-agent"
    ```
-3. For LibreChat (`FRONTEND=librechat`), create `librechat-secrets` in `${NAMESPACE}`:
+4. For LibreChat (`FRONTEND=librechat`), create `librechat-secrets` in `${NAMESPACE}`:
    ```bash
    kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
    kubectl -n "${NAMESPACE}" create secret generic librechat-secrets \
