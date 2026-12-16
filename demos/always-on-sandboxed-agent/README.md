@@ -15,29 +15,32 @@ An interactive cloud-hosted coding agent stack composed from five off-the-shelf 
   - **Self-hosted open-weight inference via `llm-d`:** Routes multi-turn agent inference through `llm-d` prefix-cache-aware routing, tiered KV caching, and session-aware priority flow control (`x-llm-d-inference-objective`).
   - **Alternative open-source UIs:** Teams standardizing on CNCF A2A or Google ADK can alternatively front `session-router` with **kagent** (CNCF Sandbox, Apache-2.0) or **Google ADK Web** (Apache-2.0) via thin adapters.
 - **Upstream guides:**
+  - [Agent Substrate Guide](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
   - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
   - [Optimized Baseline](https://github.com/llm-d/llm-d/tree/main/guides/optimized-baseline)
 
 ## Live Cluster Deployment & Reference Environment
 
-The live manifests in `deploy/` deploy **LibreChat (MIT)**, **MongoDB**, and **`session-router`** onto a Kubernetes cluster already running Agent Substrate and `llm-d`.
+The live manifests in `deploy/` deploy **LibreChat (MIT)**, **MongoDB**, and **`session-router`** onto a Kubernetes cluster already running Agent Substrate and the upstream `llm-d` `agent-substrate` inference stack (referenced directly below without duplicating modelserver or router YAMLs).
 
 | Field | Reference Environment |
 | :--- | :--- |
 | Platform | GKE 1.32+ with Agent Substrate (`ate-api`, `atenet-router`, `atenet-egress`, gVisor `runsc`) |
-| Accelerators | NVIDIA A100-SXM4-40GB GPUs |
-| Serving Engine | `vLLM` behind `llm-d-router` |
+| Accelerators | NVIDIA H100 / A100-80GB GPUs (`2x TP=2` upstream default; optional TPU v7x GKE overlay) |
+| Serving Engine | `vLLM` (`OffloadingConnector` Host-DRAM KV offload) behind `llm-d` EPP (`agent-substrate-epp`) |
 | Model | `Qwen/Qwen3-32B` |
 
 ### Prerequisites
 
 In your target namespace (`llm-d-agent-substrate` by default):
 
-1. Secret `hermes-api-key` containing `HERMES_API_KEY`.
-2. Secret `librechat-secrets` containing `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`, and `JWT_REFRESH_SECRET` (for example: `kubectl -n llm-d-agent-substrate create secret generic librechat-secrets --from-literal=CREDS_KEY=$(openssl rand -hex 32) --from-literal=CREDS_IV=$(openssl rand -hex 16) --from-literal=JWT_SECRET=$(openssl rand -hex 32) --from-literal=JWT_REFRESH_SECRET=$(openssl rand -hex 32)`).
-3. ConfigMap `interactive-egress-policy` containing `egress-policy.yaml`.
-4. Namespace label `ate.dev/api-access=true`, an Agent Substrate access policy granting `editor` on `${INTERACTIVE_ATESPACE}` to `user:system:serviceaccount:<namespace>:session-router`, and `spiffe://cluster.local/ns/<namespace>/sa/session-router` in `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist.
-5. Container image built from `session-router/Dockerfile` and pushed to your registry.
+1. **Upstream `llm-d` Model Server ([`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver)):** Deploy the upstream `agent-substrate` modelserver recipe (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB default with `OffloadingConnector` Host-DRAM KV offload and `--max-model-len=65536`; optional TPU v7x GKE overlay).
+2. **Upstream `llm-d` Router ([`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router)):** Deploy the upstream `agent-substrate.values.yaml` router recipe (`agent-identity`, `session-affinity-scorer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl`), exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1` (or `http://agent-substrate-epp.<namespace>.svc.cluster.local:80/v1`) as the `LLMD_BASE_URL` / `MODEL_BASE_URL` in your Agent Substrate `ActorTemplate`.
+3. Secret `hermes-api-key` containing `HERMES_API_KEY`.
+4. Secret `librechat-secrets` containing `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`, and `JWT_REFRESH_SECRET` (for example: `kubectl -n llm-d-agent-substrate create secret generic librechat-secrets --from-literal=CREDS_KEY=$(openssl rand -hex 32) --from-literal=CREDS_IV=$(openssl rand -hex 16) --from-literal=JWT_SECRET=$(openssl rand -hex 32) --from-literal=JWT_REFRESH_SECRET=$(openssl rand -hex 32)`).
+5. ConfigMap `interactive-egress-policy` containing `egress-policy.yaml`.
+6. Namespace label `ate.dev/api-access=true`, an Agent Substrate access policy granting `editor` on `${INTERACTIVE_ATESPACE}` to `user:system:serviceaccount:<namespace>:session-router`, and `spiffe://cluster.local/ns/<namespace>/sa/session-router` in `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist.
+7. Container image built from `session-router/Dockerfile` and pushed to your registry.
 
 ### Deploy (Default: LibreChat)
 
