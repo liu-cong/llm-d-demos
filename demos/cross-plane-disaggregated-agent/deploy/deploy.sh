@@ -3,8 +3,9 @@
 # Idempotent Kubernetes deployment script for Cross-Plane Disaggregated Agent
 # Optimization (Topology 2, Part 2).
 #
-# Layers ONLY the cross-plane O1-O4 optimization overlay, topo2-stateless-pool,
-# and bench-driver on top of ../disaggregated-coding-agent/.
+# Layers the xplane orchestrator (ServiceAccount, Deployment, Service),
+# cross-plane O1-O4 optimization overlay, topo2-stateless-pool, and
+# bench-driver on top of ../disaggregated-coding-agent/.
 #
 # Supports:
 #   --base-dir <path>                     Path to Part 1 base demo (default: ../disaggregated-coding-agent)
@@ -22,6 +23,7 @@ BASE_DIR="${BASE_DIR:-${DEMO_DIR}/../disaggregated-coding-agent}"
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
 PROJECT_ID="${PROJECT_ID:-your-gcp-project-id}"
 NAMESPACE="${NAMESPACE:-xplane-topo2}"
+ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 ATESPACE="${ATESPACE:-xplane-topo2}"
 ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-topo2-exec-actor}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
@@ -102,7 +104,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-export PROJECT_ID NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
+export PROJECT_ID NAMESPACE ADK_NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
 export EPP_URL ATE_API_ENDPOINT ATENET_ADDR
 export REQ_TOPIC REQ_SUB RES_TOPIC RES_SUB
 export EXEC_ACTOR_IMAGE TOOL_EXECUTOR_IMAGE INFER_GATEWAY_IMAGE XPLANE_IMAGE ATEAPI_BRIDGE_IMAGE BENCH_DRIVER_IMAGE
@@ -160,11 +162,24 @@ if [[ -n "${KUBE_CONTEXT}" ]]; then
 fi
 
 if [[ "${MODE}" == "teardown" ]]; then
-  echo "==> Removing Part 2 cross-plane delta resources from ${NAMESPACE}..."
+  echo "==> Removing Part 2 xplane and cross-plane delta resources from ${NAMESPACE}..."
   render_file "${SCRIPT_DIR}/00-stateless-pool-and-bench-driver.yaml" | "${KCTL[@]}" delete --ignore-not-found=true -f -
+  "${KCTL[@]}" -n "${NAMESPACE}" delete deployment xplane --ignore-not-found=true
+  "${KCTL[@]}" -n "${NAMESPACE}" delete service xplane --ignore-not-found=true
+  "${KCTL[@]}" -n "${NAMESPACE}" delete serviceaccount xplane --ignore-not-found=true
   "${KCTL[@]}" -n "${NAMESPACE}" delete configmap xplane-o1-o4-arms tracelab-replay-dataset --ignore-not-found=true
   if [[ "${TEARDOWN_BASE}" == "true" && -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
     "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --teardown
+  else
+    if "${KCTL[@]}" -n "${NAMESPACE}" get deployment topo2-chat-gateway >/dev/null 2>&1; then
+      "${KCTL[@]}" -n "${NAMESPACE}" set env deployment/topo2-chat-gateway \
+        INFER_URL="http://infer-gateway.${NAMESPACE}.svc.cluster.local:8080" \
+        TOOL_URL="http://tool-executor.${NAMESPACE}.svc.cluster.local:8080"
+    fi
+    if "${KCTL[@]}" -n "${ADK_NAMESPACE}" get deployment topo2-adk-web >/dev/null 2>&1; then
+      "${KCTL[@]}" -n "${ADK_NAMESPACE}" set env deployment/topo2-adk-web \
+        TOOL_EXECUTOR_URL="http://tool-executor.${NAMESPACE}.svc.cluster.local:8080"
+    fi
   fi
   exit 0
 fi
@@ -235,7 +250,30 @@ if changed:
     subprocess.check_call(base_cmd + ["-n", "ate-system", "rollout", "status", "deploy/atenet-router", "--timeout=120s"])
 PY
 
-echo "==> [4/4] Applying O1-O4 cross-plane optimization overlay to xplane, infer-gateway, and tool-executor"
+echo "==> [4/4] Introducing xplane, applying O1-O4 overlay, and routing frontends via xplane"
+if command -v "${KUBECTL_ATE}" >/dev/null 2>&1 || [[ -x "${KUBECTL_ATE}" ]]; then
+  KATE=("${KUBECTL_ATE}")
+  if [[ -n "${KUBE_CONTEXT}" ]]; then
+    KATE+=(--context="${KUBE_CONTEXT}")
+  fi
+  TMP_AP_DIR="$(mktemp -d)"
+  cat > "${TMP_AP_DIR}/access-policy.yaml" <<EOF
+metadata:
+  name: default
+bindings:
+  - role: editor
+    members:
+      - user:system:serviceaccount:${NAMESPACE}:xplane
+      - user:system:serviceaccount:${NAMESPACE}:tool-executor
+      - user:system:serviceaccount:${NAMESPACE}:topo2-chat-gateway
+      - user:system:serviceaccount:${NAMESPACE}:topo2-adk-web
+      - user:system:serviceaccount:${NAMESPACE}:bench-driver
+EOF
+  "${KATE[@]}" delete access-policy default -a "${ATESPACE}" >/dev/null 2>&1 || true
+  "${KATE[@]}" create access-policy -a "${ATESPACE}" -f "${TMP_AP_DIR}/access-policy.yaml"
+  rm -rf "${TMP_AP_DIR}"
+fi
+
 render_file "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml" | "${KCTL[@]}" apply -f -
 
 "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/topo2-stateless-pool --timeout=120s
@@ -243,6 +281,19 @@ render_file "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml" | "${KCTL[@]}" apply -f
 "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/tool-executor --timeout=180s
 "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/xplane --timeout=180s
 "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/bench-driver --timeout=180s
+
+if "${KCTL[@]}" -n "${NAMESPACE}" get deployment topo2-chat-gateway >/dev/null 2>&1; then
+  "${KCTL[@]}" -n "${NAMESPACE}" set env deployment/topo2-chat-gateway \
+    INFER_URL="http://xplane.${NAMESPACE}.svc.cluster.local:8080" \
+    TOOL_URL="http://xplane.${NAMESPACE}.svc.cluster.local:8080"
+  "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/topo2-chat-gateway --timeout=180s
+fi
+
+if "${KCTL[@]}" -n "${ADK_NAMESPACE}" get deployment topo2-adk-web >/dev/null 2>&1; then
+  "${KCTL[@]}" -n "${ADK_NAMESPACE}" set env deployment/topo2-adk-web \
+    TOOL_EXECUTOR_URL="http://xplane.${NAMESPACE}.svc.cluster.local:8080"
+  "${KCTL[@]}" -n "${ADK_NAMESPACE}" rollout status deployment/topo2-adk-web --timeout=180s
+fi
 
 echo "==> Part 2 cross-plane overlay deployed. Run the live capacity sweep with:"
 echo "    make -C demos/cross-plane-disaggregated-agent benchmark"

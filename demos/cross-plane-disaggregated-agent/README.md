@@ -50,6 +50,7 @@ Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite lay
 make -C demos/cross-plane-disaggregated-agent deploy
 
 # Or apply only the Part 2 delta onto an already-running Part 1 namespace
+# (if Part 1 used its default namespace, pass NAMESPACE=topo2-agent ATESPACE=topo2-agent)
 ./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --skip-base
 
 # Run the live 12-cell fixed-capacity benchmark inside bench-driver
@@ -88,7 +89,8 @@ Evaluated on a fixed 4-slot `topo2-gvisor-pool` (`peak_running_actors == 4` and 
 ## Architecture
 
 - `deploy/00-stateless-pool-and-bench-driver.yaml`: Adds `topo2-stateless-pool` (`exec-actor --mode=stateless` for `O3`) and `bench-driver` (in-cluster SPIFFE mTLS benchmark driver).
-- `deploy/01-xplane-o1-o4-overlay.yaml`: Updates `xplane`, `infer-gateway`, and `tool-executor` with `O1`-`O4` flags, `--stateless-pool-url`, `--kv-offload-enabled=true`, TraceLab estimator ConfigMap mount, and `ConfigMap/xplane-o1-o4-arms`.
+- `deploy/01-xplane-o1-o4-overlay.yaml`: Introduces `xplane` (`ServiceAccount`, `Deployment` with `ateapi-http-bridge` sidecar + `xplane` on `:8080` data / `:9090` admin / `:8089` bridge, and `Service`) and updates `infer-gateway` and `tool-executor` with `O1`-`O4` flags, `--stateless-pool-url`, `--ate-bridge-url`, `--kv-offload-enabled=true`, TraceLab estimator ConfigMap mount, and `ConfigMap/xplane-o1-o4-arms`.
+- `deploy/deploy.sh`: Deploys Part 1 base (unless `--skip-base`), applies Part 2 manifests, binds `xplane` in the Agent Substrate `access-policy`, and switches Part 1's `topo2-chat-gateway` (`INFER_URL`, `TOOL_URL`) and `topo2-adk-web` (`TOOL_EXECUTOR_URL`) to route through `http://xplane.${NAMESPACE}.svc.cluster.local:8080`.
 - `bench/run_live_gke_topo2_bench.py`: Live `llm-d-async:v1.1.0` Cloud Pub/Sub E2E verification (`6/6`, p50 `2,819.47 ms`, `63.83 req/min`) plus 12-cell concurrency sweep.
 - `bench/generate_charts.py` & `bench/results/`: Chart generator and measured JSON/PNG artifacts.
 

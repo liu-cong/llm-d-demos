@@ -33,7 +33,7 @@ verify: ## Run offline Python compile, unittest, delta dry-run, JSON & SPDX chec
 	  bench/test_topo2_bench.py
 	@$(PYTHON) -m unittest bench/test_topo2_bench.py
 	@bash -n deploy/deploy.sh
-	@./deploy/deploy.sh --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 9, f"expected >=9 delta K8s objects, got {len(docs)}"'
+	@./deploy/deploy.sh --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 11, f"expected >=11 delta K8s objects, got {len(docs)}"'
 	@$(PYTHON) -c 'import json, pathlib; \
 	  data=json.loads(pathlib.Path("bench/results/live_gke_topo2_results.json").read_text(encoding="utf-8")); \
 	  assert len(data.get("cells", [])) == 12, "expected 12 benchmark cells"; \
