@@ -9,6 +9,8 @@
 #     X-KV-Prewarm-Delay-Ms
 #
 # Substitute `${ROUTER_PREDICTOR_IMAGE}` and `${UPSTREAM_LLMD_URL}` before apply.
+# Default `UPSTREAM_LLMD_URL` in `deploy.sh`: `http://agent-substrate-epp.<namespace>.svc.cluster.local:80`
+# (for default `NAMESPACE=llm-d-agent-substrate`, `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80` from upstream `llm-d/llm-d` `guides/agent-substrate/router`).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -33,8 +33,10 @@ IMAGE_TAG="${IMAGE_TAG:-latest}"
 ROUTER_PREDICTOR_IMAGE="${ROUTER_PREDICTOR_IMAGE:-${IMAGE_REPO}/router-predictor-proxy:${IMAGE_TAG}}"
 XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REPO}/xplane:v0.1.0}}"
 
-UPSTREAM_LLMD_URL="${UPSTREAM_LLMD_URL:-http://agent-substrate-epp.${NAMESPACE}.svc:80}"
-SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-http://agent-substrate-epp.${NAMESPACE}.svc:9002}"
+# Standardize on upstream guides/agent-substrate/router service DNS (:80 works out of the box for Plane A;
+# Plane B KV hints on SESSION_CONTROL_URL :9002 require the experimental SessionControlAPI endpoint).
+UPSTREAM_LLMD_URL="${UPSTREAM_LLMD_URL:-http://agent-substrate-epp.${NAMESPACE}.svc.cluster.local:80}"
+SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-http://agent-substrate-epp.${NAMESPACE}.svc.cluster.local:9002}"
 CPO_ACTOR_BACKEND="${CPO_ACTOR_BACKEND:-ateapi-http}"
 ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-https://api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"

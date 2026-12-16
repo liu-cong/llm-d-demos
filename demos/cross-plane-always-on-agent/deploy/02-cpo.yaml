@@ -5,8 +5,13 @@
 #   - Plane A: Mid-LLM actor suspend + prewarm + idempotent replay store keyed
 #     by `X-Agent-Call-Id` via `ateapi-http` (or `kubectl-ate`) against Agent
 #     Substrate (`--in-actor-replay=true --prewarm-mode=open-loop-timer`).
-#   - Plane B: Mid-tool KV cache offload + prewarm via llm-d-router
-#     SessionControlAPI (`/v1alpha/sessions/{id}/{archive,prefetch}`).
+#     Works out of the box with upstream `guides/agent-substrate/router`
+#     (`UPSTREAM_LLMD_URL=http://agent-substrate-epp.<namespace>.svc.cluster.local:80`,
+#     defaulting to `llm-d-agent-substrate`).
+#   - Plane B: Mid-tool KV cache offload + prewarm via `SessionControlAPI`
+#     (`/v1alpha/sessions/{id}/{archive,prefetch}` on `SESSION_CONTROL_URL`,
+#     default `http://agent-substrate-epp.<namespace>.svc.cluster.local:9002`);
+#     Plane B KV hints require the experimental `SessionControlAPI` endpoint on `llm-d-router`.
 #   - Admin & observability APIs (`:9090`) for Prometheus/Grafana and benchmark/admin tools:
 #     `GET/POST /v1alpha/config`, `GET /v1alpha/metrics`, `GET /v1alpha/events`.
 #

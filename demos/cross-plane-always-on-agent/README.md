@@ -20,15 +20,19 @@ This directory intentionally keeps **only** the Part 2 cross-plane additions and
 
 - **Deep dive:** [docs/tech_report.md](docs/tech_report.md)
 - **Upstream guides:**
+  - [Agent Substrate Guide](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
   - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing)
   - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
   - [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
 
 ## Live Cluster Deployment & Reference Environment
 
-The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto a Kubernetes cluster running Part 1 (`../always-on-sandboxed-agent/`), Agent Substrate, and `llm-d` + `vLLM`.
+The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto a Kubernetes cluster running Part 1 (`../always-on-sandboxed-agent/`), Agent Substrate, and the upstream `llm-d` `agent-substrate` inference stack (referenced directly below without duplicating modelserver or router YAMLs).
 
-| Field | Reference Environment |
+- **Recommended upstream deployment recipe:** Deploy [`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB GPU default with `OffloadingConnector` Host-DRAM offload and `--max-model-len=65536`; optional TPU v7x GKE overlay) and [`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) (`agent-substrate.values.yaml`, exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1`).
+- **Saved benchmark hardware provenance (recorded JSONs in `bench/results/`):** The 12-cell live GKE capacity sweep (`bench/results/live_gke_capacity_results.json`) was recorded on a fixed 4-slot `ateworker-gvisor` pool backed by `8x NVIDIA A100-SXM4-40GB` GPUs (`2x TP=4` replicas) running `vLLM v0.31.0` (`OffloadingConnector`, `128 GiB` Host-DRAM KV offload per pod) and `Qwen/Qwen3-32B`:
+
+| Field | Saved Benchmark Hardware Provenance (`bench/results/live_gke_capacity_results.json`) |
 | :--- | :--- |
 | Platform | GKE 1.32+ with Agent Substrate (`ateworker-gvisor` fixed 4-slot pool: `2` workers x `4 vCPU / 8,448 MiB`, `2 vCPU / 4 GiB` per actor) + `xplane` CPO |
 | Accelerators | `8x NVIDIA A100-SXM4-40GB` GPUs (`2x TP=4` decode replicas) |
@@ -44,10 +48,13 @@ The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto 
 
 ### Prerequisites
 
-1. **Part 1 Base Demo:** Check out `demos/always-on-sandboxed-agent/` alongside this directory (or pass `--base-dir <path>` / `BASE_DIR=<path>`). If Part 1 is already deployed in `${NAMESPACE}`, pass `--overlay-only` (or run `make deploy-overlay`).
-2. **TraceLab Dataset ConfigMap:** Provide `TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` (compressed automatically into ConfigMap `tracelab-replay-dataset` under 700 KB) or pre-create `tracelab-replay-dataset` in `${NAMESPACE}`.
-3. **Agent Substrate Access:** Grant ServiceAccount `cpo` `editor` permissions on `${INTERACTIVE_ATESPACE}` and label `${NAMESPACE}` with `ate.dev/api-access=true`.
-4. **Images:** Build and push `router-predictor-proxy` (`router-plugin/Dockerfile`) and `xplane` to `${IMAGE_REPO}`.
+1. **Upstream `llm-d` Model Server & Router Stack:** Deploy [`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB default with `OffloadingConnector` Host-DRAM offload; optional TPU v7x GKE overlay) and [`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) (`agent-substrate.values.yaml`, exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1`, matching the default `UPSTREAM_LLMD_URL=http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80`).
+   - **Plane A (mid-LLM actor suspend and replay)** works out of the box with upstream `guides/agent-substrate/router`.
+   - **Plane B KV hints (`SESSION_CONTROL_URL` `:9002`)** require the experimental `SessionControlAPI` endpoint (`/v1alpha/sessions/{id}/{archive,prefetch}`, see [docs/tech_report.md](docs/tech_report.md#ref-13)).
+2. **Part 1 Base Demo:** Check out `demos/always-on-sandboxed-agent/` alongside this directory (or pass `--base-dir <path>` / `BASE_DIR=<path>`). If Part 1 is already deployed in `${NAMESPACE}`, pass `--overlay-only` (or run `make deploy-overlay`).
+3. **TraceLab Dataset ConfigMap:** Provide `TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` (compressed automatically into ConfigMap `tracelab-replay-dataset` under 700 KB) or pre-create `tracelab-replay-dataset` in `${NAMESPACE}`.
+4. **Agent Substrate Access:** Grant ServiceAccount `cpo` `editor` permissions on `${INTERACTIVE_ATESPACE}` and label `${NAMESPACE}` with `ate.dev/api-access=true`.
+5. **Images:** Build and push `router-predictor-proxy` (`router-plugin/Dockerfile`) and `xplane` to `${IMAGE_REPO}`.
 
 ### Deploy & Reproduce
 
