@@ -8,6 +8,10 @@ SHELL := /bin/bash
 PYTHON ?= python3
 FRONTEND ?= librechat
 BASE_DIR ?= ../disaggregated-coding-agent
+NAMESPACE ?= topo2-agent
+ATESPACE ?= topo2-agent
+
+export NAMESPACE ATESPACE
 
 .PHONY: help verify deploy teardown benchmark charts
 

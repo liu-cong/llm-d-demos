@@ -16,6 +16,7 @@ Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite lay
   - **`O3` (Stateless Tool Pod Pool, `topo2-stateless-pool`):** Routes stateless tools (`WebSearch`, `WebFetch`, `TodoWrite`, `AskUserQuestion`, `update_plan`) directly to lightweight Kubernetes pods (`exec-actor --mode=stateless`) with zero gVisor wake.
   - **`O4` (Mid-Tool KV Archive & Proactive Prefetch):** On `202 Accepted` with `X-Tool-Wait-Estimate-Ms >= 1500`, `xplane` drives `POST /v1alpha/sessions/{id}/archive` and proactive `max_tokens=1` `prefetch` calls through `infer-gateway` to `vLLM`.
 - **Upstream guides:**
+  - [Agent Substrate](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
   - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing)
   - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
   - [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
@@ -29,15 +30,18 @@ Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite lay
 | Serving Engine | `vLLM v0.31.0` (`OffloadingConnector`, Host-DRAM KV offload) |
 | Model | `Qwen/Qwen3-32B` |
 
+> **Upstream recipe vs. recorded benchmark hardware:** New deployments should reference the upstream [`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB default with `OffloadingConnector` Host-DRAM offload; optional TPU v7x GKE overlay) and [`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) (`agent-substrate.values.yaml`, exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1`, matching `deploy/deploy.sh`'s default `EPP_URL`) with zero duplicated YAMLs. The Reference Environment above records the `8x NVIDIA A100-SXM4-40GB` (`2x TP=4`, `vLLM v0.31.0`) hardware used to capture `bench/results/live_gke_topo2_results.json`.
+
 ### Prerequisites
 
-1. Deploy or have `demos/disaggregated-coding-agent/` available at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`).
-2. Configure `PROJECT_ID`, `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (default `xplane-topo2`):
+1. Deploy the upstream `llm-d` `agent-substrate` [modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) and [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) recipes (`EPP_URL` defaults to `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80` in `deploy/deploy.sh`), plus Agent Substrate (`ate-api`, `atenet-router`, gVisor node pool).
+2. Deploy or have `demos/disaggregated-coding-agent/` available at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`), or pass `--skip-base` to overlay a running Part 1 deployment.
+3. Configure `PROJECT_ID`, `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (defaults to `topo2-agent`, matching Part 1):
    ```bash
    export PROJECT_ID="your-gcp-project-id"
    export CLUSTER_NAME="your-gke-cluster"
    export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
-   export NAMESPACE="xplane-topo2"
+   export NAMESPACE="topo2-agent"
    ```
 
 ### Deploy Overlay & Run Benchmark
@@ -49,8 +53,7 @@ Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite lay
 # Deploy Part 1 base stack + Part 2 O1-O4 overlay + topo2-stateless-pool + bench-driver
 make -C demos/cross-plane-disaggregated-agent deploy
 
-# Or apply only the Part 2 delta onto an already-running Part 1 namespace
-# (if Part 1 used its default namespace, pass NAMESPACE=topo2-agent ATESPACE=topo2-agent)
+# Or apply only the Part 2 delta onto an already-running Part 1 namespace (defaults to topo2-agent)
 ./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --skip-base
 
 # Run the live 12-cell fixed-capacity benchmark inside bench-driver
