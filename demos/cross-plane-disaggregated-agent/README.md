@@ -1,0 +1,93 @@
+# Cross-Plane Disaggregated Agent Optimization
+
+> **Status:** Experimental | **Capabilities:** `predicted-latency-routing`, `precise-prefix-cache-routing`, `tiered-prefix-cache`, `session-aware-routing`, `agentic-api`, `pod-snapshot` | **Modes:** Live Cluster (Reference Environment)
+
+Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite layered directly on top of **`demos/disaggregated-coding-agent/`** (Topology 2 Part 1). Using `xplane` in-band HTTP `202` headers and callbacks (`O1`-`O4`), this delta demo coordinates Agent Substrate gVisor sandboxes and `llm-d` (`vLLM` + `llm-d-async:v1.1.0`) to triple concurrent session density (**4 -> 12 sessions** on a fixed 4-slot gVisor pool), multiply user throughput by **4.91x to 5.15x**, slash actor wake wait by **93%** at 1x-2x load, and raise `vLLM` prefix cache hit rate up to **85.0%**.
+
+![Live GKE Topology 2 Fixed-Capacity Sweep](docs/images/live_gke_topo2_capacity_sweep.png)
+
+![Live GKE Topology 2 Latency and Cross-Plane Telemetry](docs/images/live_gke_topo2_latency_and_planes.png)
+
+## Overview
+
+- **Delta architecture (no duplicated base stack):** Reuses `../disaggregated-coding-agent/` for all base Go services (`exec-actor`, `tool-executor`, `infer-gateway`, `chat-gateway`), `local-harness/`, and cloud frontends (**LibreChat**, **`google/adk-web`**, **`kagent`**). This directory contains only the Part 2 cross-plane additions:
+  - **`O1` (Mid-LLM Actor Suspend):** When `infer-gateway` returns `202 Accepted` with `X-LLM-Wait-Estimate-Ms >= 500`, `xplane` suspends the idle gVisor actor via `tool-executor` -> `ateapi-http-bridge`, freeing its slot immediately.
+  - **`O2` (SSE Frame-1 Pre-Warm):** `infer-gateway` streams `llm-d` SSE chunks and fires `/v1/callbacks/frame1` on the first `delta.tool_calls` token so `xplane` overlaps stateful actor wake with the decode tail.
+  - **`O3` (Stateless Tool Pod Pool, `topo2-stateless-pool`):** Routes stateless tools (`WebSearch`, `WebFetch`, `TodoWrite`, `AskUserQuestion`, `update_plan`) directly to lightweight Kubernetes pods (`exec-actor --mode=stateless`) with zero gVisor wake.
+  - **`O4` (Mid-Tool KV Archive & Proactive Prefetch):** On `202 Accepted` with `X-Tool-Wait-Estimate-Ms >= 1500`, `xplane` drives `POST /v1alpha/sessions/{id}/archive` and proactive `max_tokens=1` `prefetch` calls through `infer-gateway` to `vLLM`.
+- **Upstream guides:**
+  - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing)
+  - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
+  - [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
+
+## Live Cluster Deployment & Reference Environment
+
+| Field | Reference Environment |
+| :--- | :--- |
+| Platform | GKE 1.32+ with Agent Substrate (fixed 4-slot `ateworker-gvisor` pool), `llm-d-async:v1.1.0`, and `xplane` |
+| Accelerators | 8x NVIDIA A100-SXM4-40GB GPUs (`2x TP=4` replicas) |
+| Serving Engine | `vLLM v0.31.0` (`OffloadingConnector`, Host-DRAM KV offload) |
+| Model | `Qwen/Qwen3-32B` |
+
+### Prerequisites
+
+1. Deploy or have `demos/disaggregated-coding-agent/` available at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`).
+2. Configure `PROJECT_ID`, `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (default `xplane-topo2`):
+   ```bash
+   export PROJECT_ID="your-gcp-project-id"
+   export CLUSTER_NAME="your-gke-cluster"
+   export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
+   export NAMESPACE="xplane-topo2"
+   ```
+
+### Deploy Overlay & Run Benchmark
+
+```bash
+# Preview Part 2 delta manifests offline (add --include-base when ../disaggregated-coding-agent exists)
+./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --dry-run
+
+# Deploy Part 1 base stack + Part 2 O1-O4 overlay + topo2-stateless-pool + bench-driver
+make -C demos/cross-plane-disaggregated-agent deploy
+
+# Or apply only the Part 2 delta onto an already-running Part 1 namespace
+./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --skip-base
+
+# Run the live 12-cell fixed-capacity benchmark inside bench-driver
+kubectl -n "${NAMESPACE}" cp demos/cross-plane-disaggregated-agent/bench/run_live_gke_topo2_bench.py \
+  deploy/bench-driver:/tmp/run_live_gke_topo2_bench.py
+kubectl -n "${NAMESPACE}" exec deploy/bench-driver -- \
+  python3 /tmp/run_live_gke_topo2_bench.py --output /tmp/live_gke_topo2_results.json
+```
+
+### Measured 12-Cell Fixed-Capacity Results (`bench/results/live_gke_topo2_results.json`)
+
+Evaluated on a fixed 4-slot `topo2-gvisor-pool` (`peak_running_actors == 4` and `control_errors_fail_open == 0` in all 12 cells):
+
+| N | Arm | Sessions | Turns | Throughput (turns/min) | Turn p50 (ms) | Wake p50 (ms) | vLLM TTFT p50 (ms) | Prefix Hit (%) | Suspends | Frame-1 / O3 Skips | O4 Prefetches |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | `baseline` | 4/4 | 12/12 | 19.90 | 10,875.2 | 6.19 | 200.00 | 73.5% | 0 | 0 / 0 | 0 |
+| 4 | `o1_suspend` | 4/4 | 12/12 | 21.73 | 10,658.1 | 96.15 | 195.45 | 73.5% | 16 | 0 / 0 | 0 |
+| 4 | `o1_o2_o3_frame1_stateless` | 4/4 | 12/12 | 19.39 | **9,042.9** | 6.63 | 200.00 | 73.5% | 16 | 12 / 4 | 0 |
+| 4 | `full_cross_plane` | 4/4 | 12/12 | **23.02** | 9,956.2 | **6.46** | **188.64** | **84.6%** | 16 | 12 / 4 | 12 |
+| 8 | `baseline` | 4/8 | 12/24 | 7.41 | 10,830.4 | 7.72 | 225.00 | 59.1% | 0 | 0 / 0 | 0 |
+| 8 | `o1_suspend` | **8/8** | **24/24** | 28.83 | 11,810.0 | 110.16 | 220.00 | 73.5% | 32 | 0 / 0 | 0 |
+| 8 | `o1_o2_o3_frame1_stateless` | **8/8** | **24/24** | 26.90 | 12,759.8 | **7.69** | 200.00 | 73.5% | 32 | 23 / 8 | 0 |
+| 8 | `full_cross_plane` | **8/8** | **24/24** | **28.84** | 13,119.5 | 54.16 | **192.86** | **84.6%** | 32 | 22 / 8 | 24 |
+| 12 | `baseline` | 4/12 | 12/36 | 6.73 | 15,305.1 | 6.19 | 250.00 | 49.4% | 0 | 0 / 0 | 0 |
+| 12 | `o1_suspend` | **12/12** | **36/36** | **34.66** | **13,924.2** | 107.44 | 202.86 | 73.5% | 48 | 0 / 0 | 0 |
+| 12 | `o1_o2_o3_frame1_stateless` | **12/12** | **36/36** | 32.52 | 14,666.2 | 167.71 | 202.86 | 73.6% | 48 | 33 / 12 | 0 |
+| 12 | `full_cross_plane` | **12/12** | **36/36** | 33.04 | 15,808.6 | 140.93 | **200.40** | **85.0%** | 48 | 36 / 12 | 37 |
+
+## Architecture
+
+- `deploy/00-stateless-pool-and-bench-driver.yaml`: Adds `topo2-stateless-pool` (`exec-actor --mode=stateless` for `O3`) and `bench-driver` (in-cluster SPIFFE mTLS benchmark driver).
+- `deploy/01-xplane-o1-o4-overlay.yaml`: Updates `xplane`, `infer-gateway`, and `tool-executor` with `O1`-`O4` flags, `--stateless-pool-url`, `--kv-offload-enabled=true`, TraceLab estimator ConfigMap mount, and `ConfigMap/xplane-o1-o4-arms`.
+- `bench/run_live_gke_topo2_bench.py`: Live `llm-d-async:v1.1.0` Cloud Pub/Sub E2E verification (`6/6`, p50 `2,819.47 ms`, `63.83 req/min`) plus 12-cell concurrency sweep.
+- `bench/generate_charts.py` & `bench/results/`: Chart generator and measured JSON/PNG artifacts.
+
+## Cleanup
+
+```bash
+# Remove Part 2 delta resources (add --teardown-base to also remove Part 1)
+make -C demos/cross-plane-disaggregated-agent teardown
+```

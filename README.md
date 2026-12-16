@@ -15,6 +15,7 @@ Community catalog of interactive demos, live-stage applications, and zero-cluste
 | Demo | Capabilities | Local Simulator | Live Reference Stack | Status |
 | :--- | :--- | :--- | :--- | :--- |
 | [**Agentic Serving Fleet**](demos/agentic-serving-fleet/README.md)<br>Interactive 5-screen dashboard and live cluster harness showing 1,000 stateful Hermes agents behind llm-d prefix-cache routing, priority flow control, and 3-tier KV cache offloading across heterogeneous accelerators. | `precise-prefix-cache-routing`, `flow-control`, `tiered-prefix-cache`, `heterogeneous-accelerators` | Yes (`make sim DEMO=agentic-serving-fleet`) | GKE 1.34+ with Agent Substrate (TPU v7x Ironwood, NVIDIA Blackwell / G4 GPUs) | Active |
+| [**Cross-Plane Disaggregated Agent Optimization**](demos/cross-plane-disaggregated-agent/README.md)<br>Cross-plane O1-O4 optimization overlay and live fixed-capacity benchmark suite layered on top of disaggregated-coding-agent, combining mid-LLM actor suspension, SSE Frame-1 pre-warming, stateless tool bypass (topo2-stateless-pool), and proactive vLLM KV prefetching to triple concurrent session density on fixed hardware. | `predicted-latency-routing`, `precise-prefix-cache-routing`, `tiered-prefix-cache`, `session-aware-routing`, `agentic-api`, `pod-snapshot` | No | GKE 1.32+ with Agent Substrate (fixed 4-slot ateworker-gvisor pool), llm-d-async v1.1.0, and xplane (8x NVIDIA A100-SXM4-40GB GPUs (2x TP=4 replicas)) | Experimental |
 <!-- catalog:end -->
 
 ---
