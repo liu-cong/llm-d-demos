@@ -1,0 +1,47 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "xplane-topo2": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "xplane Topology 2 (GKE Qwen3-32B)",
+      "options": {
+        "baseURL": "http://127.0.0.1:18080/v1",
+        "apiKey": "topo2-local-dev",
+        "headers": {
+          "X-Agent-Session-Id": "local-opencode-dev-01",
+          "Ate-Target-Actor": "xplane-topo2/agent-opencode-01",
+          "X-Actor-Role": "tool-executor"
+        }
+      },
+      "models": {
+        "Qwen/Qwen3-32B": {
+          "name": "Qwen/Qwen3-32B (8x A100 llm-d via xplane)",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 32768,
+            "output": 4096
+          }
+        }
+      }
+    }
+  },
+  "model": "xplane-topo2/Qwen/Qwen3-32B",
+  "mcp": {
+    "topo2-sandbox": {
+      "type": "local",
+      "command": [
+        "python3",
+        "local-harness/mcp_bridge.py",
+        "--canonical-names",
+        "--tool-gateway-url",
+        "http://127.0.0.1:18081",
+        "--session-id",
+        "local-opencode-dev-01",
+        "--actor-id",
+        "xplane-topo2/agent-opencode-01"
+      ],
+      "enabled": true
+    }
+  }
+}
