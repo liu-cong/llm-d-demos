@@ -25,8 +25,11 @@ jobs:
 
       - name: Install validator and demo verification dependencies
         run: |
-          python3 -m pip install --no-cache-dir pyyaml
-          find demos -maxdepth 4 -name requirements.txt -exec python3 -m pip install --no-cache-dir -r {} \;
+          req_args=()
+          while IFS= read -r -d '' req; do
+            req_args+=(-r "$req")
+          done < <(find demos -maxdepth 4 -name requirements.txt -print0 | sort -z)
+          python3 -m pip install --no-cache-dir pyyaml "${req_args[@]}"
 
       - name: Run catalog & demo validation
         run: python3 scripts/validate.py
