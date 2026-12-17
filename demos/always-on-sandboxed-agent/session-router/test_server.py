@@ -528,3 +528,15 @@ def test_derive_actor_name_128_bit_and_dns_1123() -> None:
     assert sr._K8S_NAME_RE.fullmatch(long_actor) is not None
 
     assert sr.derive_actor_name("ab", "c") != sr.derive_actor_name("a", "bc")
+
+
+def test_router_config_from_env_defaults() -> None:
+    live_cfg = sr.RouterConfig.from_env({})
+    assert live_cfg.atespace == "agent-hermes-interactive"
+    assert live_cfg.actor_template == "hermes"
+    assert live_cfg.local_demo_mode is False
+
+    local_cfg = sr.RouterConfig.from_env({"LOCAL_DEMO_MODE": "1"})
+    assert local_cfg.atespace == "local-demo"
+    assert local_cfg.actor_template == "hermes"
+    assert local_cfg.local_demo_mode is True
