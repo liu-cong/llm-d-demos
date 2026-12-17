@@ -22,7 +22,7 @@ RUN chown -R 10001:10001 /app
 USER 10001:10001
 
 ENV SESSION_ROUTER_URL=http://session-router:8090/v1/chat/completions \
-    ACTOR_MODEL=interactive-agent \
+    ACTOR_MODEL=hermes \
     ROUTER_TIMEOUT_SECONDS=300 \
     PYTHONUNBUFFERED=1
 

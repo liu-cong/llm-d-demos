@@ -36,7 +36,7 @@ AGENT_URL = os.environ.get(
     "AGENT_URL",
     f"http://{AGENT_NAME}:{PORT}",
 )
-MODEL_NAME = os.environ.get("MODEL_NAME", "interactive-agent")
+MODEL_NAME = os.environ.get("MODEL_NAME", "hermes")
 UPSTREAM_TIMEOUT_SEC = float(os.environ.get("UPSTREAM_TIMEOUT_SEC", "180"))
 
 # Per-contextId conversation history so multi-turn chats carry full context

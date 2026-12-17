@@ -49,7 +49,7 @@ class AlwaysOnAgent(BaseAgent):
     """Minimal ADK BaseAgent forwarding sessions to session-router."""
 
     router_url: str = os.environ.get("SESSION_ROUTER_URL", DEFAULT_ROUTER_URL)
-    actor_model: str = os.environ.get("ACTOR_MODEL", "interactive-agent")
+    actor_model: str = os.environ.get("ACTOR_MODEL", "hermes")
     timeout_seconds: float = float(os.environ.get("ROUTER_TIMEOUT_SECONDS", "300"))
 
     async def _run_async_impl(

@@ -6,6 +6,9 @@
 
 SHELL := /bin/bash
 PYTHON ?= python3
+UV ?= $(shell command -v uv 2>/dev/null || ([ -x "$(HOME)/.local/bin/uv" ] && echo "$(HOME)/.local/bin/uv"))
+INTERACTIVE_ATESPACE ?= agent-hermes-interactive
+ACTOR_TEMPLATE ?= hermes
 
 .PHONY: help verify deploy teardown
 
@@ -20,6 +23,7 @@ help: ## Show available commands for this demo
 	@echo "Live Cluster Deployment (Kubernetes + Agent Substrate + llm-d):"
 	@echo "  make deploy FRONTEND=adk-web|kagent|librechat     Render and apply stack"
 	@echo "  make teardown FRONTEND=adk-web|kagent|librechat   Delete deployed workloads"
+	@echo "  Defaults: INTERACTIVE_ATESPACE=$(INTERACTIVE_ATESPACE) ACTOR_TEMPLATE=$(ACTOR_TEMPLATE) (hermes | opencode)"
 	@echo "=============================================================================="
 
 verify: ## Run offline syntax, manifest, license, and unit-test checks
@@ -46,12 +50,15 @@ verify: ## Run offline syntax, manifest, license, and unit-test checks
 	  print(f"OK: {len(files)} source files passed syntax, manifest, and SPDX Apache-2.0 checks.")'
 	@if $(PYTHON) -c "import aiohttp, pytest" >/dev/null 2>&1; then \
 	  $(PYTHON) -m pytest -q session-router/test_server.py; \
+	elif [ -n "$(UV)" ]; then \
+	  $(UV) run --with aiohttp --with pytest pytest -q session-router/test_server.py; \
 	else \
-	  echo "INFO: aiohttp/pytest not installed in $(PYTHON); skipping async pytest suite (run with 'uv run --with aiohttp --with pytest pytest session-router/test_server.py')."; \
+	  echo "ERROR: pytest and aiohttp are required for 'make verify' (install them in $(PYTHON) or install uv)." >&2; \
+	  exit 1; \
 	fi
 
 deploy: ## Deploy stack (requires FRONTEND=adk-web|kagent|librechat)
-	./deploy/deploy.sh --frontend "$(FRONTEND)"
+	INTERACTIVE_ATESPACE="$(INTERACTIVE_ATESPACE)" ACTOR_TEMPLATE="$(ACTOR_TEMPLATE)" ./deploy/deploy.sh --frontend "$(FRONTEND)"
 
 teardown: ## Tear down deployed workloads (requires FRONTEND=adk-web|kagent|librechat)
-	./deploy/deploy.sh --frontend "$(FRONTEND)" --teardown
+	INTERACTIVE_ATESPACE="$(INTERACTIVE_ATESPACE)" ACTOR_TEMPLATE="$(ACTOR_TEMPLATE)" ./deploy/deploy.sh --frontend "$(FRONTEND)" --teardown

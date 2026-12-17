@@ -61,8 +61,8 @@ class RouterConfig:
     host: str = "0.0.0.0"
     atenet_addr: str = "atenet-router.ate-system.svc:443"
     router_cert_dir: str = "/run/router-client"
-    atespace: str = "agent-interactive"
-    actor_template: str = "interactive-agent"
+    atespace: str = "agent-hermes-interactive"
+    actor_template: str = "hermes"
     actor_templates: tuple[str, ...] = ()
     egress_policy_path: str = "/etc/session-router/egress-policy.yaml"
     hermes_key_file: str = "/var/run/secrets/hermes/HERMES_API_KEY"

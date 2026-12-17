@@ -35,10 +35,10 @@ KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 KAGENT_VERSION="${KAGENT_VERSION:-0.10.7}"
 FRONTEND="${FRONTEND:-}"
 
-# Harness-neutral defaults; set ACTOR_TEMPLATE=hermes-interactive or opencode-interactive
-# (with matching INTERACTIVE_ATESPACE) for a specific coding harness.
-INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-interactive}"
-ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-interactive-agent}"
+# Default upstream atespace and template (templates installed in agent-hermes-interactive: hermes, opencode).
+# Override INTERACTIVE_ATESPACE / ACTOR_TEMPLATE for another harness or custom template.
+INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
+ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-hermes}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 APP_PART_OF="always-on-sandboxed-agent"

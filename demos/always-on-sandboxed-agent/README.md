@@ -59,7 +59,12 @@ In your target namespace (`llm-d-agent-substrate` by default):
 
 1. **Upstream `llm-d` Model Server ([`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver)):** Deploy the upstream `agent-substrate` modelserver recipe (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB default with `OffloadingConnector` Host-DRAM KV offload and `--max-model-len=65536`; optional TPU v7x GKE overlay).
 2. **Upstream `llm-d` Router ([`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router)):** Deploy the upstream `agent-substrate.values.yaml` router recipe (`agent-identity`, `session-affinity-scorer`, `prefix-cache-scorer`, `token-load-scorer`, and 3-band `flowControl`), exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1` (or `http://agent-substrate-epp.<namespace>.svc.cluster.local:80/v1`) as `LLMD_BASE_URL` / `MODEL_BASE_URL` in your Agent Substrate `ActorTemplate`.
-3. **Egress & Actor Templates ([`guides/agent-substrate/manifests`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/manifests)):** Configure your target `ActorTemplate` (`hermes-interactive`, `opencode-interactive`, or a custom template), ConfigMap `interactive-egress-policy` (`egress-policy.yaml`), and Secret `hermes-api-key` (`HERMES_API_KEY`) when using the Hermes harness.
+3. **Egress & Actor Templates ([`guides/agent-substrate/manifests`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/manifests)):** Ensure your target `ActorTemplate` (`hermes`, `opencode`, or a custom template in atespace `agent-hermes-interactive`) exists, create Secret `hermes-api-key` (`HERMES_API_KEY`) when using the Hermes harness, and create ConfigMap `interactive-egress-policy` (`egress-policy.yaml`) from upstream's `hermes-egress-policy.yaml.tmpl` (which uses `${LLMD_HOST}` rather than shipping a literal `egress-policy.yaml`):
+   ```bash
+   LLMD_HOST="agent-substrate-epp.${LLMD_NAMESPACE:-llm-d-agent-substrate}.svc.cluster.local"
+   sed "s/\${LLMD_HOST}/${LLMD_HOST}/g" /path/to/llm-d/guides/agent-substrate/manifests/hermes-egress-policy.yaml.tmpl > /tmp/egress-policy.yaml
+   kubectl -n "${NAMESPACE}" create configmap interactive-egress-policy --from-file=egress-policy.yaml=/tmp/egress-policy.yaml
+   ```
 4. *(When `FRONTEND=librechat`)* Secret `librechat-secrets` containing `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`, and `JWT_REFRESH_SECRET` (for example: `kubectl -n llm-d-agent-substrate create secret generic librechat-secrets --from-literal=CREDS_KEY=$(openssl rand -hex 32) --from-literal=CREDS_IV=$(openssl rand -hex 16) --from-literal=JWT_SECRET=$(openssl rand -hex 32) --from-literal=JWT_REFRESH_SECRET=$(openssl rand -hex 32)`).
 5. **Agent Substrate Access & SPIFFE Allowlist ([`ai-on-gke/substrate-gke`](https://github.com/ai-on-gke/substrate-gke)):** Label the namespace `ate.dev/api-access=true`, grant `editor` on `${INTERACTIVE_ATESPACE}` to `user:system:serviceaccount:<namespace>:session-router`, and include `spiffe://cluster.local/ns/<namespace>/sa/session-router` in `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist.
 6. **Container Images:** Build and push `session-router/Dockerfile` (and `frontends/adk-web/Dockerfile` when deploying `adk-web`) to `${IMAGE_REGISTRY}`:
@@ -72,13 +77,15 @@ In your target namespace (`llm-d-agent-substrate` by default):
 
 ### Deploy (Explicit `--frontend` Required)
 
-`deploy/deploy.sh` requires `--frontend <adk-web|kagent|librechat>` (or `FRONTEND=...`) with no default, and deploys `deploy/session-router.yaml` alongside ONLY the selected frontend. Set `ACTOR_TEMPLATE` and `INTERACTIVE_ATESPACE` to match your installed harness (for example `hermes-interactive` / `agent-hermes-interactive` or `opencode-interactive` / `agent-opencode-interactive`):
+`deploy/deploy.sh` requires `--frontend <adk-web|kagent|librechat>` (or `FRONTEND=...`) with no default, and deploys `deploy/session-router.yaml` alongside ONLY the selected frontend. Both `INTERACTIVE_ATESPACE` and `ACTOR_TEMPLATE` default to `agent-hermes-interactive` and `hermes` (matching the upstream `hermes` and `opencode` templates in `agent-hermes-interactive`); override either symmetrically for your chosen harness:
 
 ```bash
 export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
 export NAMESPACE="llm-d-agent-substrate"
-# Examples: ACTOR_TEMPLATE=hermes-interactive INTERACTIVE_ATESPACE=agent-hermes-interactive
-#           ACTOR_TEMPLATE=opencode-interactive INTERACTIVE_ATESPACE=agent-opencode-interactive
+# Defaults: INTERACTIVE_ATESPACE=agent-hermes-interactive ACTOR_TEMPLATE=hermes
+# Symmetric upstream template examples in agent-hermes-interactive:
+#   export INTERACTIVE_ATESPACE=agent-hermes-interactive ACTOR_TEMPLATE=hermes
+#   export INTERACTIVE_ATESPACE=agent-hermes-interactive ACTOR_TEMPLATE=opencode
 ```
 
 - **Google ADK Web (`2.16.1`, `BaseAgent` wrapper, `FRONTEND=adk-web`):** `frontends/adk-web/always_on_agent/agent.py` wraps `session-router` (`ctx.session.id -> X-Session-Id`) inside a `BaseAgent` packaged in `frontends/adk-web/Dockerfile` and deployed via `frontends/adk-web/adk-web.yaml`:
@@ -102,8 +109,14 @@ export NAMESPACE="llm-d-agent-substrate"
   kubectl -n "${NAMESPACE}" port-forward svc/librechat 3080:3080
   # Open http://localhost:3080
   ```
+  On first visit, register an account, then pick **Always-On Agent** -> **`hermes`** (or your configured `ACTOR_TEMPLATE`, such as `opencode`) from the top model selector before chatting.
 
-Import `deploy/grafana-always-on-agent-dashboard.json` into Grafana to monitor `vLLM` prefix cache hit rate, TTFT, and Agent Substrate actor states.
+### Observability (Grafana Dashboard)
+
+If your cluster runs Grafana alongside Prometheus (for example via `kube-prometheus-stack` or another Prometheus/Grafana instance scraping `vLLM` and Agent Substrate metrics), import [`deploy/grafana-always-on-agent-dashboard.json`](deploy/grafana-always-on-agent-dashboard.json):
+
+1. Open your Grafana UI and go to **Dashboards -> Import -> Upload dashboard JSON file**, selecting `demos/always-on-sandboxed-agent/deploy/grafana-always-on-agent-dashboard.json` (or mount it as a `ConfigMap` labeled `grafana_dashboard: "1"` for sidecar auto-provisioning).
+2. Select your Prometheus datasource and verify the `$namespace` and `$atespace` template variables match `${NAMESPACE}` and `${INTERACTIVE_ATESPACE}` (`agent-hermes-interactive` by default) to monitor `vLLM` prefix cache hit rate, TTFT, and Agent Substrate actor states.
 
 ## Architecture
 
