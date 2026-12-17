@@ -65,17 +65,31 @@ The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto 
 
 ### Prerequisites
 
-1. **Upstream `llm-d` Model Server & Router Stack:** Deploy [`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB default with `OffloadingConnector` Host-DRAM offload; optional TPU v7x GKE overlay) and [`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) (`agent-substrate.values.yaml`, exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1`, matching the default `UPSTREAM_LLMD_URL=http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80`).
+1. **Upstream `llm-d` Model Server & Router Stack:** Deploy [`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB default with `OffloadingConnector` Host-DRAM offload; optional TPU v7x GKE overlay) and [`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) (`agent-substrate.values.yaml`, exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1`, matching the default `UPSTREAM_LLMD_URL=http://agent-substrate-epp.${LLMD_NAMESPACE}.svc.cluster.local:80` with `LLMD_NAMESPACE=llm-d-agent-substrate`). Override `LLMD_NAMESPACE` if deploying the demo into a different `${NAMESPACE}` than the `llm-d` router.
    - **Plane A (mid-LLM actor suspend and replay)** works out of the box with upstream `guides/agent-substrate/router`.
-   - **Plane B KV hints (`SESSION_CONTROL_URL` `:9002`)** require the experimental `SessionControlAPI` endpoint (`/v1alpha/sessions/{id}/{archive,prefetch}`, see [docs/tech_report.md](docs/tech_report.md#ref-13)).
-2. **Part 1 Base Demo:** Check out `demos/always-on-sandboxed-agent/` alongside this directory (or pass `--base-dir <path>` / `BASE_DIR=<path>`). If Part 1 is already deployed in `${NAMESPACE}`, pass `--overlay-only` (or run `make deploy-overlay`).
-3. **TraceLab Dataset ConfigMap:** Provide `TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` (compressed automatically via `sync_tracelab_configmap` into ConfigMap `tracelab-replay-dataset` under 700 KB) or pre-create `tracelab-replay-dataset` in `${NAMESPACE}`.
-4. **Agent Substrate Access:** Grant ServiceAccount `cpo` `editor` permissions on `${INTERACTIVE_ATESPACE}` and label `${NAMESPACE}` with `ate.dev/api-access=true`.
-5. **Images:** Build `router-predictor-proxy` from the **repository root** (`llm-d-demos/`) so `router-plugin/Dockerfile` can consume `shared/go/tracelab/`, and push alongside `xplane` to `${IMAGE_REGISTRY}`:
+   - **Plane B KV hints (`SESSION_CONTROL_URL`)** default to `http://router-predictor-proxy:8086`, which implements `SessionControlAPI` (`/v1alpha/sessions/{id}/{archive,prefetch}`) in front of `llm-d-router` / `vLLM`.
+2. **Part 1 Base Demo:** Check out `demos/always-on-sandboxed-agent/` alongside this directory, or pass `--base-dir <path>` / `BASE_DIR=<path>` (required if Part 1 is in a separate checkout or stacked PR). If Part 1 is already deployed in `${NAMESPACE}`, pass `--overlay-only` (or run `make deploy-overlay`).
+3. **TraceLab Dataset (`data/replay_sessions.jsonl`):** `data/replay_sessions.jsonl` is **not** committed to this repository. Obtain or prepare the 200-session JSONL replay subset from [`uw-syfi/TraceLab` `v0.0.2`](https://github.com/uw-syfi/TraceLab/releases/tag/v0.0.2) (each line holding `session_id`, `provider`, and `rounds[]`), then either place it at `demos/cross-plane-always-on-agent/data/replay_sessions.jsonl`, pass `TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` (compressed automatically via `sync_tracelab_configmap` into ConfigMap `tracelab-replay-dataset` under 700 KB), or pre-create `tracelab-replay-dataset` in `${NAMESPACE}`.
+4. **Agent Substrate Access:** Grant ServiceAccount `cpo` `editor` permissions on `${INTERACTIVE_ATESPACE}` (`agent-hermes-interactive` by default) and label `${NAMESPACE}` with `ate.dev/api-access=true`.
+5. **Images (`router-predictor-proxy`, `xplane`, and `ateapi-http-bridge`):** `deploy/01-router-predictor.yaml` and `deploy/02-cpo.yaml` require three container images pushed to `${IMAGE_REGISTRY}` (or overridden via `ROUTER_PREDICTOR_IMAGE`, `XPLANE_IMAGE`, and `ATEAPI_HTTP_BRIDGE_IMAGE`):
    ```bash
    export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
+
+   # 1. Build router-predictor-proxy from the llm-d-demos repository root
+   #    (so router-plugin/Dockerfile can consume shared/go/tracelab/)
    docker build -f demos/cross-plane-always-on-agent/router-plugin/Dockerfile \
      -t "${IMAGE_REGISTRY}/router-predictor-proxy:latest" .
+   docker push "${IMAGE_REGISTRY}/router-predictor-proxy:latest"
+
+   # 2. Build xplane from https://github.com/liu-cong/xplane (or set XPLANE_IMAGE)
+   git clone https://github.com/liu-cong/xplane.git /tmp/xplane
+   docker build -t "${IMAGE_REGISTRY}/xplane:v0.1.0" /tmp/xplane
+   docker push "${IMAGE_REGISTRY}/xplane:v0.1.0"
+
+   # 3. Supply ateapi-http-bridge (external sidecar image, not shipped in llm-d-demos)
+   #    Listens on :8089 (GET /healthz, POST /v1/atespaces/{as}/actors/{actor}/{suspend,resume})
+   #    and forwards authenticated gRPC calls to api.ate-system.svc:443 via --token-file=/var/run/ate/token.
+   #    Push to ${IMAGE_REGISTRY}/ateapi-http-bridge:latest or set ATEAPI_HTTP_BRIDGE_IMAGE.
    ```
 
 ### Deploy & Reproduce
@@ -103,10 +117,14 @@ make -C demos/cross-plane-always-on-agent benchmark
 
 # Optional: reproduce the offline 100-session TraceLab v0.0.2 ablation
 DATASET_PATH=/path/to/replay_sessions.jsonl python3 bench/run_tracelab_ablation.py
-python3 bench/generate_charts.py
+uv run --with matplotlib python3 bench/generate_charts.py
+
+# Optional: run live CPO E2E microbenchmark against an allowlisted cluster CPO
+# (pass --atespace so X-Actor-Name is formatted as <atespace>/<actor>)
+python3 bench/cpo_e2e_bench.py --cpo-url http://127.0.0.1:8085 --cpo-admin-url http://127.0.0.1:9090 --atespace "${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
 ```
 
-Import `deploy/observability/grafana-cross-plane-dashboard.json` into Grafana for combined Plane A and Plane B observability.
+Import `deploy/observability/grafana-cross-plane-dashboard.json` into Grafana (**Dashboards -> Import -> Upload dashboard JSON file**, selecting your Prometheus datasource) for combined Plane A and Plane B observability.
 
 ## Architecture
 

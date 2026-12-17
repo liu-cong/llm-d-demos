@@ -27,23 +27,25 @@ OVERLAY_ONLY=0
 MODE="apply"
 
 NAMESPACE="${NAMESPACE:-llm-d-agent-substrate}"
-# Harness-neutral defaults; set ACTOR_TEMPLATE=hermes-interactive or opencode-interactive
-# (with matching INTERACTIVE_ATESPACE) for a specific coding harness.
-INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-interactive}"
-ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-interactive-agent}"
+LLMD_NAMESPACE="${LLMD_NAMESPACE:-llm-d-agent-substrate}"
+# Default upstream atespace and template (templates installed in agent-hermes-interactive: hermes, opencode).
+# Override INTERACTIVE_ATESPACE / ACTOR_TEMPLATE for another harness or custom template.
+INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
+ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-hermes}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 
-# Standardize on upstream guides/agent-substrate/router service DNS (:80 works out of the box for Plane A;
-# Plane B KV hints on SESSION_CONTROL_URL :9002 require the experimental SessionControlAPI endpoint).
-UPSTREAM_LLMD_URL="${UPSTREAM_LLMD_URL:-http://agent-substrate-epp.${NAMESPACE}.svc.cluster.local:80}"
-SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-http://agent-substrate-epp.${NAMESPACE}.svc.cluster.local:9002}"
+# Standardize on upstream guides/agent-substrate/router service DNS in LLMD_NAMESPACE (:80 for Plane A);
+# router-predictor-proxy (:8086) implements SessionControlAPI for Plane B KV offload/prewarm.
+UPSTREAM_LLMD_URL="${UPSTREAM_LLMD_URL:-http://agent-substrate-epp.${LLMD_NAMESPACE}.svc.cluster.local:80}"
+SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-http://router-predictor-proxy:8086}"
 CPO_ACTOR_BACKEND="${CPO_ACTOR_BACKEND:-ateapi-http}"
-ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-https://api.ate-system.svc:443}"
+ATE_GRPC_ENDPOINT="${ATE_GRPC_ENDPOINT:-api.ate-system.svc:443}"
+ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-http://127.0.0.1:8089}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
-WAKE_URL_TEMPLATE="${WAKE_URL_TEMPLATE:-https://${ATENET_ADDR}/actors/%s/ready}"
+WAKE_URL_TEMPLATE="${WAKE_URL_TEMPLATE:-}"
 TRACELAB_DATASET_FILE="${TRACELAB_DATASET_FILE:-${DEMO_DIR}/data/replay_sessions.jsonl}"
 
 usage() {
@@ -141,14 +143,15 @@ normalize_image_registry
 
 ROUTER_PREDICTOR_IMAGE="${ROUTER_PREDICTOR_IMAGE:-${IMAGE_REGISTRY}/router-predictor-proxy:${IMAGE_TAG}}"
 XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REGISTRY}/xplane:v0.1.0}}"
+ATEAPI_HTTP_BRIDGE_IMAGE="${ATEAPI_HTTP_BRIDGE_IMAGE:-${IMAGE_REGISTRY}/ateapi-http-bridge:${IMAGE_TAG}}"
 
-export NAMESPACE INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
+export NAMESPACE LLMD_NAMESPACE INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
 export IMAGE_REGISTRY IMAGE_REPO IMAGE_TAG
-export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE
+export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE ATEAPI_HTTP_BRIDGE_IMAGE
 export UPSTREAM_LLMD_URL SESSION_CONTROL_URL WAKE_URL_TEMPLATE
-export CPO_ACTOR_BACKEND ATE_API_ENDPOINT ATENET_ADDR
+export CPO_ACTOR_BACKEND ATE_API_ENDPOINT ATE_GRPC_ENDPOINT ATENET_ADDR
 
-VARS='${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${UPSTREAM_LLMD_URL} ${SESSION_CONTROL_URL} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_API_ENDPOINT} ${INTERACTIVE_ATESPACE}'
+VARS='${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_HTTP_BRIDGE_IMAGE} ${UPSTREAM_LLMD_URL} ${SESSION_CONTROL_URL} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_API_ENDPOINT} ${ATE_GRPC_ENDPOINT} ${INTERACTIVE_ATESPACE}'
 
 MANIFESTS=(
   "${SCRIPT_DIR}/01-router-predictor.yaml"

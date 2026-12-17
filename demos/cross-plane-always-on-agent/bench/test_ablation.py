@@ -307,6 +307,7 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
                 return
 
             if self.path == "/v1/chat/completions":
+                seen_actors.append(self.headers.get("X-Actor-Name", ""))
                 call_id = self.headers.get("X-Agent-Call-Id", "")
                 if call_id in state["store"]:
                     state["metrics"]["replay_hits"] += 1
@@ -339,6 +340,7 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
 
             self._send(404, {"error": "not found"})
 
+    seen_actors: list[str] = []
     server = HTTPServer(("127.0.0.1", 0), MockXPlaneHandler)
     port = server.server_address[1]
     t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -358,6 +360,21 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
         assert res["modes"]["plane_a_actor_only"]["replay_hit_p50_median_ms"] is not None
         assert res["modes"]["combined_cross_plane"]["total_errors"] == 0
         assert res["modes"]["combined_cross_plane"]["total_replay_hits"] == 6
+        assert all(a.startswith("actor-") for a in seen_actors)
+
+        seen_actors.clear()
+        res_ns = run_live_cpo_benchmark(
+            cpo_url=f"http://127.0.0.1:{port}",
+            cpo_admin_url=f"http://127.0.0.1:{port}",
+            rounds_per_run=1,
+            repeats=1,
+            wake_retry_delay_ms=1.0,
+            atespace="agent-hermes-interactive",
+        )
+        assert res_ns["config"]["atespace"] == "agent-hermes-interactive"
+        assert seen_actors and all(
+            a.startswith("agent-hermes-interactive/actor-") for a in seen_actors
+        )
     finally:
         server.shutdown()
         server.server_close()

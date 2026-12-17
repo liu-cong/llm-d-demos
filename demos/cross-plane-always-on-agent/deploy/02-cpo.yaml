@@ -3,15 +3,15 @@
 #
 # Coordinates:
 #   - Plane A: Mid-LLM actor suspend + prewarm + idempotent replay store keyed
-#     by `X-Agent-Call-Id` via `ateapi-http` (or `kubectl-ate`) against Agent
-#     Substrate (`--in-actor-replay=true --prewarm-mode=open-loop-timer`).
+#     by `X-Agent-Call-Id` via `ateapi-http` sidecar (`ateapi-http-bridge` on
+#     `:8089` -> `ATE_GRPC_ENDPOINT`) against Agent Substrate
+#     (`--in-actor-replay=true --prewarm-mode=open-loop-timer`).
 #     Works out of the box with upstream `guides/agent-substrate/router`
-#     (`UPSTREAM_LLMD_URL=http://agent-substrate-epp.<namespace>.svc.cluster.local:80`,
+#     (`UPSTREAM_LLMD_URL=http://agent-substrate-epp.<llmd-namespace>.svc.cluster.local:80`,
 #     defaulting to `llm-d-agent-substrate`).
 #   - Plane B: Mid-tool KV cache offload + prewarm via `SessionControlAPI`
 #     (`/v1alpha/sessions/{id}/{archive,prefetch}` on `SESSION_CONTROL_URL`,
-#     default `http://agent-substrate-epp.<namespace>.svc.cluster.local:9002`);
-#     Plane B KV hints require the experimental `SessionControlAPI` endpoint on `llm-d-router`.
+#     default `http://router-predictor-proxy:8086`).
 #   - Admin & observability APIs (`:9090`) for Prometheus/Grafana and benchmark/admin tools:
 #     `GET/POST /v1alpha/config`, `GET /v1alpha/metrics`, `GET /v1alpha/events`.
 #
@@ -56,6 +56,38 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
       containers:
+        - name: ateapi-http-bridge
+          image: ${ATEAPI_HTTP_BRIDGE_IMAGE}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          args:
+            - --addr=:8089
+            - --endpoint=${ATE_GRPC_ENDPOINT}
+            - --token-file=/var/run/ate/token
+            - --timeout=30s
+          ports:
+            - name: bridge
+              containerPort: 8089
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: bridge
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: ate-api
+              mountPath: /var/run/ate
+              readOnly: true
         - name: xplane
           image: ${XPLANE_IMAGE}
           securityContext:

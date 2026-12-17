@@ -521,6 +521,7 @@ def run_live_cpo_benchmark(
     wake_retry_delay_ms: float = 30.0,
     cpo_admin_url: str | None = None,
     demo_delay_ms: int = 25,
+    atespace: str = "",
     stack_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Interleaved multi-run live HTTP benchmark against `xplane` Topology 1."""
@@ -528,6 +529,9 @@ def run_live_cpo_benchmark(
         raise ValueError("rounds_per_run must be > 0")
     if repeats <= 0:
         raise ValueError("repeats must be > 0")
+    atespace_clean = atespace.strip().strip("/")
+    if any(ch.isspace() for ch in atespace_clean):
+        raise ValueError(f"atespace must not contain whitespace: {atespace!r}")
 
     base = cpo_url.rstrip("/")
     admin_base = (cpo_admin_url or cpo_url).rstrip("/")
@@ -565,10 +569,15 @@ def run_live_cpo_benchmark(
                 for r_idx in range(rounds_per_run):
                     sess_id = f"bench-{mode_name}-r{rep}"
                     call_id = f"{sess_id}:turn-{r_idx}:call-0"
+                    actor_name = (
+                        f"{atespace_clean}/actor-{sess_id}"
+                        if atespace_clean
+                        else f"actor-{sess_id}"
+                    )
                     res = run_single_turn(
                         cpo_url=base,
                         session_id=sess_id,
-                        actor_name=f"actor-{sess_id}",
+                        actor_name=actor_name,
                         call_id=call_id,
                         prompt_text=f"Run bash test suite iteration {r_idx} for {mode_name}.",
                         wake_retry_delay_ms=wake_retry_delay_ms,
@@ -654,6 +663,7 @@ def run_live_cpo_benchmark(
             "interleaved": True,
             "wake_retry_delay_ms": wake_retry_delay_ms,
             "demo_delay_ms": demo_delay_ms,
+            "atespace": atespace_clean or None,
         },
         "modes": summary,
     }
@@ -717,6 +727,11 @@ def main() -> int:
         default=25,
         help="Upstream mock LLM inference delay in ms",
     )
+    parser.add_argument(
+        "--atespace",
+        default="",
+        help="Optional Agent Substrate atespace prefix for X-Actor-Name (<atespace>/<actor>) when targeting an allowlisted CPO",
+    )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH, help="Output JSON path")
     args = parser.parse_args()
 
@@ -729,6 +744,7 @@ def main() -> int:
             repeats=args.repeats,
             wake_retry_delay_ms=args.wake_retry_delay_ms,
             demo_delay_ms=args.demo_delay_ms,
+            atespace=args.atespace,
         )
     else:
         with spawn_local_xplane_stack(
@@ -743,6 +759,7 @@ def main() -> int:
                 repeats=args.repeats,
                 wake_retry_delay_ms=args.wake_retry_delay_ms,
                 demo_delay_ms=args.demo_delay_ms,
+                atespace=args.atespace,
                 stack_meta=stack_meta,
             )
 

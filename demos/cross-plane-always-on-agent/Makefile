@@ -6,6 +6,7 @@
 
 SHELL := /bin/bash
 PYTHON ?= python3
+UV ?= $(shell command -v uv 2>/dev/null || ([ -x "$(HOME)/.local/bin/uv" ] && echo "$(HOME)/.local/bin/uv"))
 BASE_DIR ?= ../always-on-sandboxed-agent
 
 .PHONY: help verify deploy deploy-overlay teardown benchmark
@@ -68,9 +69,19 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  $(PYTHON) -m pytest -q actor-shim/test_cpo_retry_hook.py; \
 	  if [ -n "$$DATASET_PATH" ] && [ -f "$$DATASET_PATH" ]; then \
 	    $(PYTHON) -m pytest -q bench/test_ablation.py; \
+	  else \
+	    $(PYTHON) -m pytest -q bench/test_ablation.py -k "cpo_e2e_bench or router_proxy or plane_a_threshold"; \
+	  fi; \
+	elif [ -n "$(UV)" ]; then \
+	  $(UV) run --with aiohttp --with httpx --with pytest pytest -q actor-shim/test_cpo_retry_hook.py; \
+	  if [ -n "$$DATASET_PATH" ] && [ -f "$$DATASET_PATH" ]; then \
+	    $(UV) run --with pytest pytest -q bench/test_ablation.py; \
+	  else \
+	    $(UV) run --with pytest pytest -q bench/test_ablation.py -k "cpo_e2e_bench or router_proxy or plane_a_threshold"; \
 	  fi; \
 	else \
-	  echo "INFO: aiohttp/httpx/pytest not installed in $(PYTHON); skipping Python async pytest suite (run with 'uv run --with aiohttp --with httpx --with pytest pytest actor-shim/test_cpo_retry_hook.py')."; \
+	  echo "ERROR: pytest, aiohttp, and httpx are required for 'make verify' (install them in $(PYTHON) or install uv)." >&2; \
+	  exit 1; \
 	fi
 
 deploy: ## Deploy Part 1 base (requires FRONTEND=adk-web|kagent|librechat) + Part 2 overlay
