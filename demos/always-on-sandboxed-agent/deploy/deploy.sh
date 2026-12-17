@@ -2,33 +2,51 @@
 # SPDX-License-Identifier: Apache-2.0
 # Idempotent Kubernetes deployment script for Always-On Sandboxed Agent.
 # Always deploys the shared headless `session-router` (`deploy/session-router.yaml`)
-# plus the single selected frontend (`FRONTEND` env var or `--frontend`, default: `librechat`):
-#   - `librechat` (default): LibreChat (MIT) + MongoDB (`frontends/librechat/librechat.yaml`)
+# plus the single selected frontend (`FRONTEND` env var or `--frontend`, no default):
 #   - `adk-web`: Google ADK Web (`frontends/adk-web/adk-web.yaml`)
 #   - `kagent`: CNCF kagent A2A BYO bridge (`frontends/kagent/`)
-# Supports `--frontend librechat|kagent|adk-web`, `--dry-run`, and `--teardown`.
+#   - `librechat`: LibreChat (MIT) + MongoDB (`frontends/librechat/librechat-config.yaml` + `shared/frontends/librechat/base.yaml`)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${DEMO_DIR}/../.." && pwd)"
+
+# shellcheck source=../../shared/deploy/lib.sh
+source "${REPO_ROOT}/shared/deploy/lib.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: deploy/deploy.sh --frontend <adk-web|kagent|librechat> [--dry-run] [--teardown]
+
+Deploys shared session-router plus the selected frontend (no default frontend).
+
+Options:
+  --frontend <name>   Required frontend: adk-web | kagent | librechat
+  --dry-run           Render manifests to stdout without touching the cluster
+  --teardown          Delete deployed frontend and session-router resources
+  -h, --help          Show this help text
+EOF
+}
 
 NAMESPACE="${NAMESPACE:-llm-d-agent-substrate}"
 ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 KAGENT_VERSION="${KAGENT_VERSION:-0.10.7}"
-FRONTEND="${FRONTEND:-librechat}"
+FRONTEND="${FRONTEND:-}"
 
-INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
-ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-hermes-interactive}"
+# Harness-neutral defaults; set ACTOR_TEMPLATE=hermes-interactive or opencode-interactive
+# (with matching INTERACTIVE_ATESPACE) for a specific coding harness.
+INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-interactive}"
+ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-interactive-agent}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
+APP_PART_OF="always-on-sandboxed-agent"
+LIBRECHAT_CONFIG_MAP="librechat-config"
 
-IMAGE_REPO="${IMAGE_REPO:-your-registry.example.com/your-project/llmd-demos}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
-SESSION_ROUTER_IMAGE="${SESSION_ROUTER_IMAGE:-${IMAGE_REPO}/session-router:${IMAGE_TAG}}"
 LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/danny-avila/librechat:latest}"
 MONGODB_IMAGE="${MONGODB_IMAGE:-mongo:7}"
-ADK_WEB_IMAGE="${ADK_WEB_IMAGE:-python:3.12-slim}"
 LIBRECHAT_DOMAIN_CLIENT="${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:3080}"
 LIBRECHAT_DOMAIN_SERVER="${LIBRECHAT_DOMAIN_SERVER:-http://localhost:3080}"
 
@@ -48,99 +66,111 @@ while [[ $# -gt 0 ]]; do
       ;;
     --frontend)
       if [[ $# -lt 2 ]]; then
-        echo "ERROR: --frontend requires a value (librechat|kagent|adk-web)" >&2
+        echo "ERROR: --frontend requires a value (adk-web|kagent|librechat)" >&2
+        usage >&2
         exit 1
       fi
       FRONTEND="$2"
       shift 2
       ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     *)
-      echo "ERROR: unknown argument '$1' (supported: --frontend librechat|kagent|adk-web, --dry-run, --teardown)" >&2
+      echo "ERROR: unknown argument '$1'" >&2
+      usage >&2
       exit 1
       ;;
   esac
 done
 
-case "${FRONTEND}" in
-  librechat|kagent|adk-web) ;;
-  *)
-    echo "ERROR: unsupported FRONTEND '${FRONTEND}' (supported: librechat, kagent, adk-web)" >&2
-    exit 1
-    ;;
-esac
+require_frontend "${FRONTEND}" usage
+normalize_image_registry
 
-export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE
+SESSION_ROUTER_IMAGE="${SESSION_ROUTER_IMAGE:-${IMAGE_REGISTRY}/session-router:${IMAGE_TAG}}"
+ADK_WEB_IMAGE="${ADK_WEB_IMAGE:-${IMAGE_REGISTRY}/always-on-adk-web:${IMAGE_TAG}}"
+
+export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE APP_PART_OF LIBRECHAT_CONFIG_MAP
 export SESSION_ROUTER_IMAGE LIBRECHAT_IMAGE MONGODB_IMAGE ADK_WEB_IMAGE
 export LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 export GATEWAY_ATE_API_ENDPOINT ATENET_ADDR
 export INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
 
-VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${SESSION_ROUTER_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${ADK_WEB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER} ${GATEWAY_ATE_API_ENDPOINT} ${ATENET_ADDR} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}'
+VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${SESSION_ROUTER_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${ADK_WEB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER} ${GATEWAY_ATE_API_ENDPOINT} ${ATENET_ADDR} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}'
 
-render_file() {
-  local src="$1"
-  local rendered
-  if command -v envsubst >/dev/null 2>&1; then
-    rendered="$(envsubst "${VARS}" < "${src}")"
-  else
-    rendered="$(python3 -c '
-import os, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), m.group(0)), text))
-' "${src}")"
-  fi
-  if grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}"; then
-    echo "ERROR: unresolved template variable(s) in $(basename "${src}"):" >&2
-    grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}" >&2
-    exit 1
-  fi
-  printf '%s\n' "${rendered}"
+render_kagent_bridge_configmap() {
+  require_cmd python3
+  python3 - "${KAGENT_NAMESPACE}" "${GUIDE_NAME}" "${DEMO_DIR}/frontends/kagent/a2a_bridge.py" <<'PY'
+import pathlib
+import sys
+
+ns, guide, src_path = sys.argv[1], sys.argv[2], sys.argv[3]
+src = pathlib.Path(src_path).read_text(encoding="utf-8")
+indented = "\n".join(("    " + line) if line else "" for line in src.splitlines())
+print(
+    f"""apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: session-router-a2a-bridge
+  namespace: {ns}
+  labels:
+    app.kubernetes.io/part-of: always-on-sandboxed-agent
+    llm-d.ai/guide: {guide}
+data:
+  a2a_bridge.py: |
+{indented}"""
+)
+PY
 }
 
 if [[ "${MODE}" == "dry-run" ]]; then
-  render_file "${SCRIPT_DIR}/session-router.yaml"
+  render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}"
   echo "---"
   case "${FRONTEND}" in
-    librechat)
-      render_file "${DEMO_DIR}/frontends/librechat/librechat.yaml"
-      ;;
     adk-web)
-      render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml"
+      render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}"
       ;;
     kagent)
-      render_file "${DEMO_DIR}/frontends/kagent/values.yaml"
+      render_template "${REPO_ROOT}/shared/frontends/kagent/values-base.yaml" "${VARS}"
       echo "---"
-      render_file "${DEMO_DIR}/frontends/kagent/kagent-agent.yaml"
+      render_template "${DEMO_DIR}/frontends/kagent/values.yaml" "${VARS}"
+      echo "---"
+      render_kagent_bridge_configmap
+      echo "---"
+      render_template "${DEMO_DIR}/frontends/kagent/kagent-agent.yaml" "${VARS}"
+      ;;
+    librechat)
+      render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}"
+      echo "---"
+      render_template "${REPO_ROOT}/shared/frontends/librechat/base.yaml" "${VARS}"
       ;;
   esac
   exit 0
 fi
 
-if ! command -v kubectl >/dev/null 2>&1; then
-  echo "ERROR: required command 'kubectl' not found in PATH" >&2
-  exit 1
-fi
+require_cmd kubectl
 
 if [[ "${MODE}" == "teardown" ]]; then
   case "${FRONTEND}" in
-    librechat)
-      echo "==> Removing LibreChat + MongoDB from namespace ${NAMESPACE}..."
-      render_file "${DEMO_DIR}/frontends/librechat/librechat.yaml" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
-      ;;
     adk-web)
       echo "==> Removing Google ADK Web from namespace ${ADK_NAMESPACE}..."
-      render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" | kubectl -n "${ADK_NAMESPACE}" delete --ignore-not-found=true -f -
+      render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}" | kubectl -n "${ADK_NAMESPACE}" delete --ignore-not-found=true -f -
       ;;
     kagent)
       echo "==> Removing kagent Agent CR and A2A bridge from namespace ${KAGENT_NAMESPACE}..."
-      render_file "${DEMO_DIR}/frontends/kagent/kagent-agent.yaml" | kubectl delete --ignore-not-found=true -f -
-      if command -v helm >/dev/null 2>&1; then
-        helm -n "${KAGENT_NAMESPACE}" uninstall kagent >/dev/null 2>&1 || true
-      fi
+      render_template "${DEMO_DIR}/frontends/kagent/kagent-agent.yaml" "${VARS}" | kubectl delete --ignore-not-found=true -f -
+      render_kagent_bridge_configmap | kubectl delete --ignore-not-found=true -f -
+      uninstall_kagent_helm --namespace "${KAGENT_NAMESPACE}"
+      ;;
+    librechat)
+      echo "==> Removing LibreChat + MongoDB from namespace ${NAMESPACE}..."
+      render_template "${REPO_ROOT}/shared/frontends/librechat/base.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+      render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
       ;;
   esac
   echo "==> Removing shared session-router from namespace ${NAMESPACE}..."
-  render_file "${SCRIPT_DIR}/session-router.yaml" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+  render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
   exit 0
 fi
 
@@ -149,19 +179,47 @@ if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ "${FRONTEND}" == "kagent" ]] && ! command -v helm >/dev/null 2>&1; then
-  echo "ERROR: FRONTEND=kagent requires 'helm' in PATH" >&2
-  exit 1
+if [[ "${FRONTEND}" == "kagent" ]]; then
+  require_cmd helm
 fi
 
 echo "==> Applying shared session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
-render_file "${SCRIPT_DIR}/session-router.yaml" | kubectl -n "${NAMESPACE}" apply -f -
+render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
 kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
 
 case "${FRONTEND}" in
+  adk-web)
+    kubectl create namespace "${ADK_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
+    echo "==> Applying Google ADK Web frontend to namespace ${ADK_NAMESPACE} (session-router in ${NAMESPACE})..."
+    render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}" | kubectl -n "${ADK_NAMESPACE}" apply -f -
+    kubectl -n "${ADK_NAMESPACE}" rollout status deployment/adk-web --timeout=300s
+    echo "==> ADK Web ready. Expose locally with:"
+    echo "    kubectl -n ${ADK_NAMESPACE} port-forward svc/adk-web 8083:8000"
+    echo "    Open http://localhost:8083/dev-ui/"
+    ;;
+  kagent)
+    TMP_VALUES_BASE="$(mktemp -t kagent-values-base-XXXXXX.yaml)"
+    TMP_VALUES_DEMO="$(mktemp -t kagent-values-demo-XXXXXX.yaml)"
+    trap 'rm -f "${TMP_VALUES_BASE}" "${TMP_VALUES_DEMO}"' EXIT
+    render_template "${REPO_ROOT}/shared/frontends/kagent/values-base.yaml" "${VARS}" > "${TMP_VALUES_BASE}"
+    render_template "${DEMO_DIR}/frontends/kagent/values.yaml" "${VARS}" > "${TMP_VALUES_DEMO}"
+    install_kagent_helm \
+      --namespace "${KAGENT_NAMESPACE}" \
+      --version "${KAGENT_VERSION}" \
+      -f "${TMP_VALUES_BASE}" \
+      -f "${TMP_VALUES_DEMO}"
+    echo "==> Applying kagent A2A bridge and Agent CR in ${KAGENT_NAMESPACE}..."
+    render_kagent_bridge_configmap | kubectl apply -f -
+    render_template "${DEMO_DIR}/frontends/kagent/kagent-agent.yaml" "${VARS}" | kubectl apply -f -
+    kubectl -n "${KAGENT_NAMESPACE}" rollout status deployment/always-on-agent --timeout=180s
+    echo "==> kagent ready. Expose locally with:"
+    echo "    kubectl -n ${KAGENT_NAMESPACE} port-forward svc/kagent-ui 8082:8080"
+    echo "    Open http://localhost:8082"
+    ;;
   librechat)
     echo "==> Applying LibreChat + MongoDB frontend to namespace ${NAMESPACE}..."
-    render_file "${DEMO_DIR}/frontends/librechat/librechat.yaml" | kubectl -n "${NAMESPACE}" apply -f -
+    render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
+    render_template "${REPO_ROOT}/shared/frontends/librechat/base.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
 
     echo "==> Waiting for LibreChat + MongoDB rollouts in ${NAMESPACE}..."
     kubectl -n "${NAMESPACE}" rollout status deployment/mongodb --timeout=180s
@@ -170,42 +228,5 @@ case "${FRONTEND}" in
     echo "==> Deployment complete. Expose LibreChat locally with:"
     echo "    kubectl -n ${NAMESPACE} port-forward svc/librechat 3080:3080"
     echo "    Open http://localhost:3080"
-    ;;
-  adk-web)
-    kubectl create namespace "${ADK_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
-    echo "==> Applying Google ADK Web frontend to namespace ${ADK_NAMESPACE} (session-router in ${NAMESPACE})..."
-    render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" | kubectl -n "${ADK_NAMESPACE}" apply -f -
-    kubectl -n "${ADK_NAMESPACE}" rollout status deployment/adk-web --timeout=300s
-    echo "==> ADK Web ready. Expose locally with:"
-    echo "    kubectl -n ${ADK_NAMESPACE} port-forward svc/adk-web 8083:8000"
-    echo "    Open http://localhost:8083/dev-ui/"
-    ;;
-  kagent)
-    if ! kubectl get crd agents.kagent.dev >/dev/null 2>&1; then
-      echo "==> Installing kagent-crds ${KAGENT_VERSION} into ${KAGENT_NAMESPACE}..."
-      helm upgrade --install kagent-crds \
-        oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds \
-        --version "${KAGENT_VERSION}" \
-        --namespace "${KAGENT_NAMESPACE}" \
-        --create-namespace
-    else
-      kubectl create namespace "${KAGENT_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
-    fi
-    TMP_VALUES="$(mktemp -t kagent-values-XXXXXX.yaml)"
-    trap 'rm -f "${TMP_VALUES}"' EXIT
-    render_file "${DEMO_DIR}/frontends/kagent/values.yaml" > "${TMP_VALUES}"
-    echo "==> Installing kagent ${KAGENT_VERSION} into namespace ${KAGENT_NAMESPACE}..."
-    helm upgrade --install kagent \
-      oci://ghcr.io/kagent-dev/kagent/helm/kagent \
-      --version "${KAGENT_VERSION}" \
-      --namespace "${KAGENT_NAMESPACE}" \
-      -f "${TMP_VALUES}" \
-      --wait --timeout 5m
-    echo "==> Applying kagent A2A bridge and Agent CR in ${KAGENT_NAMESPACE}..."
-    render_file "${DEMO_DIR}/frontends/kagent/kagent-agent.yaml" | kubectl apply -f -
-    kubectl -n "${KAGENT_NAMESPACE}" rollout status deployment/always-on-agent --timeout=180s
-    echo "==> kagent ready. Expose locally with:"
-    echo "    kubectl -n ${KAGENT_NAMESPACE} port-forward svc/kagent-ui 8082:8080"
-    echo "    Open http://localhost:8082"
     ;;
 esac

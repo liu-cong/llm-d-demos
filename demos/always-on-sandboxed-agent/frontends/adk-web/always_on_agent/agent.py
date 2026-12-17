@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Always-On Hermes agent adapter for Google ADK Web (Apache-2.0).
+"""Always-On sandboxed agent adapter for Google ADK Web (Apache-2.0).
 
 Forwards user turns to session-router with X-Session-Id bound to ctx.session.id
 so every turn in an ADK session routes to the same persistent gVisor actor.
@@ -49,7 +49,7 @@ class AlwaysOnAgent(BaseAgent):
     """Minimal ADK BaseAgent forwarding sessions to session-router."""
 
     router_url: str = os.environ.get("SESSION_ROUTER_URL", DEFAULT_ROUTER_URL)
-    actor_model: str = os.environ.get("ACTOR_MODEL", "hermes-interactive")
+    actor_model: str = os.environ.get("ACTOR_MODEL", "interactive-agent")
     timeout_seconds: float = float(os.environ.get("ROUTER_TIMEOUT_SECONDS", "300"))
 
     async def _run_async_impl(

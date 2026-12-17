@@ -5,11 +5,10 @@ schema_version: 1
 id: always-on-sandboxed-agent
 title: Cloud-Hosted Always-On Sandboxed Agent
 summary: >
-  Headless session-router with symmetric pluggable frontends (LibreChat MIT
-  default, plus kagent A2A and Google ADK Web), per-session gVisor sandboxes via
-  Agent Substrate, unmodified coding harnesses (Hermes Agent and OpenCode),
-  automatic idle actor suspend/resume, and self-hosted open-weight models behind
-  llm-d.
+  Headless session-router with symmetric pluggable frontends (Google ADK Web,
+  kagent A2A, and LibreChat MIT), per-session gVisor sandboxes via Agent
+  Substrate, unmodified coding harnesses (Hermes Agent and OpenCode), automatic
+  idle actor suspend/resume, and self-hosted open-weight models behind llm-d.
 status: experimental
 
 capabilities:
@@ -34,8 +33,12 @@ modes:
 links:
   guides:
     - https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate
+    - https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/manifests
     - https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing
     - https://github.com/llm-d/llm-d/tree/main/guides/optimized-baseline
+  upstream:
+    - https://github.com/agent-substrate/substrate
+    - https://github.com/ai-on-gke/substrate-gke
 
 maintainers:
   - liu-cong

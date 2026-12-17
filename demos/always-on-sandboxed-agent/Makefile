@@ -6,7 +6,6 @@
 
 SHELL := /bin/bash
 PYTHON ?= python3
-FRONTEND ?= librechat
 
 .PHONY: help verify deploy teardown
 
@@ -19,8 +18,8 @@ help: ## Show available commands for this demo
 	@echo "  make verify     Run offline syntax, manifest, license, and unit-test checks"
 	@echo ""
 	@echo "Live Cluster Deployment (Kubernetes + Agent Substrate + llm-d):"
-	@echo "  make deploy     Render and apply stack (FRONTEND=librechat|kagent|adk-web)"
-	@echo "  make teardown   Delete deployed workloads (FRONTEND=librechat|kagent|adk-web)"
+	@echo "  make deploy FRONTEND=adk-web|kagent|librechat     Render and apply stack"
+	@echo "  make teardown FRONTEND=adk-web|kagent|librechat   Delete deployed workloads"
 	@echo "=============================================================================="
 
 verify: ## Run offline syntax, manifest, license, and unit-test checks
@@ -29,11 +28,15 @@ verify: ## Run offline syntax, manifest, license, and unit-test checks
 	  session-router/test_server.py \
 	  frontends/adk-web/always_on_agent/__init__.py \
 	  frontends/adk-web/always_on_agent/agent.py \
-	  frontends/kagent/hermes_a2a_bridge.py
+	  frontends/kagent/a2a_bridge.py
 	@bash -n deploy/deploy.sh
-	@./deploy/deploy.sh --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; names={(d.get("kind"), d.get("metadata",{}).get("name")) for d in docs}; assert len(docs) == 9, f"expected 9 K8s objects for librechat, got {len(docs)}"; assert ("Deployment","session-router") in names and ("Deployment","librechat") in names and ("Deployment","mongodb") in names, f"unexpected librechat objects: {names}"'
-	@./deploy/deploy.sh --frontend adk-web --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; names={(d.get("kind"), d.get("metadata",{}).get("name")) for d in docs}; assert len(docs) == 6, f"expected 6 K8s objects for adk-web, got {len(docs)}"; assert ("Deployment","session-router") in names and ("Deployment","adk-web") in names, f"missing expected adk-web objects: {names}"; assert not any("librechat" in (n or "") or "mongodb" in (n or "") for _, n in names), f"unexpected librechat/mongodb objects: {names}"'
-	@./deploy/deploy.sh --frontend kagent --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; names={(d.get("kind"), d.get("metadata",{}).get("name")) for d in docs}; assert len(docs) == 6, f"expected 6 YAML docs for kagent, got {len(docs)}"; assert ("Deployment","session-router") in names and ("Agent","always-on-agent") in names, f"missing expected kagent objects: {names}"; assert not any("librechat" in (n or "") or "mongodb" in (n or "") for _, n in names), f"unexpected librechat/mongodb objects: {names}"'
+	@if FRONTEND= ./deploy/deploy.sh --dry-run >/dev/null 2>&1; then \
+	  echo "ERROR: expected deploy/deploy.sh --dry-run without --frontend to fail fast" >&2; \
+	  exit 1; \
+	fi
+	@./deploy/deploy.sh --frontend adk-web --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; names={(d.get("kind"), d.get("metadata",{}).get("name")) for d in docs}; assert len(docs) == 6, f"expected 6 K8s objects for adk-web, got {len(docs)}"; assert ("Deployment","session-router") in names and ("ServiceAccount","adk-web") in names and ("Deployment","adk-web") in names, f"missing expected adk-web objects: {names}"; assert not any("librechat" in (n or "") or "mongodb" in (n or "") for _, n in names), f"unexpected librechat/mongodb objects: {names}"'
+	@./deploy/deploy.sh --frontend kagent --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; names={(d.get("kind"), d.get("metadata",{}).get("name")) for d in docs}; assert len(docs) == 7, f"expected 7 YAML docs for kagent, got {len(docs)}"; assert ("Deployment","session-router") in names and ("ConfigMap","session-router-a2a-bridge") in names and ("Agent","always-on-agent") in names, f"missing expected kagent objects: {names}"; assert not any("librechat" in (n or "") or "mongodb" in (n or "") for _, n in names), f"unexpected librechat/mongodb objects: {names}"'
+	@./deploy/deploy.sh --frontend librechat --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; names={(d.get("kind"), d.get("metadata",{}).get("name")) for d in docs}; assert len(docs) == 9, f"expected 9 K8s objects for librechat, got {len(docs)}"; assert ("Deployment","session-router") in names and ("ConfigMap","librechat-config") in names and ("Deployment","librechat") in names and ("Deployment","mongodb") in names, f"unexpected librechat objects: {names}"'
 	@$(PYTHON) -c 'import json, pathlib; data=json.loads(pathlib.Path("deploy/grafana-always-on-agent-dashboard.json").read_text(encoding="utf-8")); assert data.get("panels"), "dashboard missing panels"'
 	@$(PYTHON) -c 'import pathlib; root=pathlib.Path("."); \
 	  exts={".py",".sh"}; names={"Dockerfile","Makefile"}; \
@@ -47,8 +50,8 @@ verify: ## Run offline syntax, manifest, license, and unit-test checks
 	  echo "INFO: aiohttp/pytest not installed in $(PYTHON); skipping async pytest suite (run with 'uv run --with aiohttp --with pytest pytest session-router/test_server.py')."; \
 	fi
 
-deploy: ## Deploy stack (default FRONTEND=librechat; optional kagent or adk-web)
-	./deploy/deploy.sh --frontend $(FRONTEND)
+deploy: ## Deploy stack (requires FRONTEND=adk-web|kagent|librechat)
+	./deploy/deploy.sh --frontend "$(FRONTEND)"
 
-teardown: ## Tear down deployed workloads (default FRONTEND=librechat; optional kagent or adk-web)
-	./deploy/deploy.sh --frontend $(FRONTEND) --teardown
+teardown: ## Tear down deployed workloads (requires FRONTEND=adk-web|kagent|librechat)
+	./deploy/deploy.sh --frontend "$(FRONTEND)" --teardown

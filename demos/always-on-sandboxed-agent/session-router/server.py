@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Headless OpenAI-compatible Session Router for LibreChat + Agent Substrate + llm-d."""
+"""Headless OpenAI-compatible Session Router for Agent Substrate + llm-d."""
 
 from __future__ import annotations
 
@@ -61,8 +61,8 @@ class RouterConfig:
     host: str = "0.0.0.0"
     atenet_addr: str = "atenet-router.ate-system.svc:443"
     router_cert_dir: str = "/run/router-client"
-    atespace: str = "agent-hermes-interactive"
-    actor_template: str = "hermes-interactive"
+    atespace: str = "agent-interactive"
+    actor_template: str = "interactive-agent"
     actor_templates: tuple[str, ...] = ()
     egress_policy_path: str = "/etc/session-router/egress-policy.yaml"
     hermes_key_file: str = "/var/run/secrets/hermes/HERMES_API_KEY"
@@ -136,8 +136,8 @@ class RouterConfig:
             host=g("HOST", "0.0.0.0"),
             atenet_addr=addr,
             router_cert_dir=g("ROUTER_CERT_DIR", "/run/router-client"),
-            atespace=g("ATESPACE", "local-demo" if local else "agent-hermes-interactive"),
-            actor_template=g("ACTOR_TEMPLATE", "hermes-interactive"),
+            atespace=g("ATESPACE", "local-demo" if local else "agent-interactive"),
+            actor_template=g("ACTOR_TEMPLATE", "interactive-agent"),
             actor_templates=raw_templates or default_templates,
             egress_policy_path=src["EGRESS_POLICY_PATH"].strip() if "EGRESS_POLICY_PATH" in src else ("" if local else "/etc/session-router/egress-policy.yaml"),
             hermes_key_file=g("HERMES_KEY_FILE", "/var/run/secrets/hermes/HERMES_API_KEY"),
