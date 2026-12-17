@@ -17,6 +17,7 @@ import copy
 import json
 import math
 import os
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -26,6 +27,8 @@ from typing import Any
 import pytest
 
 from cpo_e2e_bench import (
+    BENCH_MODES,
+    _dns1123_label,
     _router_proxy_needs_rebuild,
     check_cpo_health,
     extract_go_vcs_metadata,
@@ -431,6 +434,150 @@ def test_cpo_e2e_bench_rejects_empty_model() -> None:
         run_single_turn("http://127.0.0.1:19999", "s1", "a1", "c1", "hi", model="   ")
     with pytest.raises(ValueError, match="model"):
         run_live_cpo_benchmark("http://127.0.0.1:19999", model="")
+
+
+def test_cpo_e2e_bench_dns1123_label_helper() -> None:
+    assert _dns1123_label("bench-plane_a_actor_only-r0") == "bench-plane-a-actor-only-r0"
+    assert _dns1123_label("  __Mixed_Case.Label!!__  ") == "mixed-case-label"
+    truncated = _dns1123_label("a" * 62 + "_b")
+    assert truncated == "a" * 62
+    assert len(truncated) <= 63
+    for bad in ("", "___", "---", "!!!"):
+        with pytest.raises(ValueError, match="DNS-1123"):
+            _dns1123_label(bad)
+
+
+def test_cpo_e2e_bench_actor_name_segments_are_dns1123_labels() -> None:
+    """Every X-Actor-Name segment across all 4 benchmark modes must be a valid DNS-1123 label."""
+    dns1123_re = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+    seen_requests: list[tuple[str, str, str]] = []
+    state: dict[str, Any] = {
+        "config": {"plane_a_enabled": False, "plane_b_enabled": False},
+        "metrics": {
+            "direct_sync_requests": 0,
+            "actor_suspends_triggered": 0,
+            "actor_prewarms_triggered": 0,
+            "replay_hits": 0,
+            "kv_offloads_triggered": 0,
+            "kv_prefetches_triggered": 0,
+            "response_plane_b_triggers": 0,
+        },
+        "store": {},
+    }
+
+    class StrictDNS1123Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send(self, code: int, body: dict[str, Any], extra_headers: dict[str, str] | None = None) -> None:
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/healthz":
+                self._send(200, {"ok": True})
+            elif self.path == "/v1alpha/config":
+                self._send(200, state["config"])
+            elif self.path == "/v1alpha/metrics":
+                self._send(200, state["metrics"])
+            else:
+                self._send(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            body = json.loads(raw)
+            if self.path == "/v1alpha/config":
+                state["config"].update(body)
+                self._send(200, state["config"])
+                return
+            if self.path == "/v1/chat/completions":
+                actor = self.headers.get("X-Actor-Name", "")
+                sess = self.headers.get("X-Session-Id", "")
+                agent_sess = self.headers.get("X-Agent-Session-Id", "")
+                seen_requests.append((actor, sess, agent_sess))
+                segments = actor.split("/")
+                if len(segments) not in (1, 2) or not all(dns1123_re.fullmatch(s) for s in segments):
+                    self._send(400, {"error": f"invalid target actor {actor!r}: segments must be valid DNS-1123 labels"})
+                    return
+                call_id = self.headers.get("X-Agent-Call-Id", "")
+                store_key = (actor, call_id)
+                if store_key in state["store"]:
+                    state["metrics"]["replay_hits"] += 1
+                    self._send(200, state["store"][store_key], extra_headers={"X-CPO-Replay-Hit": "true"})
+                    return
+                resp = {"id": call_id, "choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+                if state["config"].get("plane_a_enabled"):
+                    state["store"][store_key] = resp
+                    self._send(503, {"status": "suspended"}, extra_headers={"X-CPO-Suspended": "true"})
+                    return
+                self._send(200, resp)
+                return
+            self._send(404, {"error": "not found"})
+
+    server = HTTPServer(("127.0.0.1", 0), StrictDNS1123Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        res_plain = run_live_cpo_benchmark(
+            cpo_url=f"http://127.0.0.1:{port}",
+            cpo_admin_url=f"http://127.0.0.1:{port}",
+            rounds_per_run=1,
+            repeats=1,
+            wake_retry_delay_ms=1.0,
+        )
+        res_ns = run_live_cpo_benchmark(
+            cpo_url=f"http://127.0.0.1:{port}",
+            cpo_admin_url=f"http://127.0.0.1:{port}",
+            rounds_per_run=1,
+            repeats=1,
+            wake_retry_delay_ms=1.0,
+            atespace="agent-hermes-interactive",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    expected_modes = ("baseline", "plane_a_actor_only", "plane_b_kv_only", "combined_cross_plane")
+    assert tuple(BENCH_MODES.keys()) == expected_modes
+    for res in (res_plain, res_ns):
+        for mode_name in expected_modes:
+            assert res["modes"][mode_name]["total_errors"] == 0, f"{mode_name} had errors"
+
+    # 2 modes without suspend (1 req each) + 2 plane_a modes (initial 503 + replay 200 = 2 reqs each) = 6 reqs per run
+    assert len(seen_requests) == 12
+    plain_actors = {actor for actor, _, _ in seen_requests[:6]}
+    ns_actors = {actor for actor, _, _ in seen_requests[6:]}
+    assert plain_actors == {
+        "actor-bench-baseline-r0",
+        "actor-bench-plane-a-actor-only-r0",
+        "actor-bench-plane-b-kv-only-r0",
+        "actor-bench-combined-cross-plane-r0",
+    }
+    assert ns_actors == {
+        f"agent-hermes-interactive/{a}" for a in plain_actors
+    }
+    for actor, sess, agent_sess in seen_requests:
+        assert "_" not in actor
+        assert "_" not in sess
+        assert "_" not in agent_sess
+        for segment in actor.split("/"):
+            assert dns1123_re.fullmatch(segment), f"invalid DNS-1123 actor segment: {segment!r}"
+        assert dns1123_re.fullmatch(sess), f"invalid DNS-1123 session id: {sess!r}"
+        assert agent_sess == sess
+
+    with pytest.raises(ValueError, match="DNS-1123"):
+        run_live_cpo_benchmark(f"http://127.0.0.1:{port}", atespace="bad_atespace")
+    with pytest.raises(ValueError, match="DNS-1123"):
+        run_single_turn(f"http://127.0.0.1:{port}", "s1", "agent-hermes/actor_bad", "c1", "hi")
 
 
 def test_plane_a_threshold_equality_matches_xplane_policy() -> None:

@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import statistics
 import subprocess
@@ -46,11 +47,25 @@ DEFAULT_CPO_ADMIN_URL = "http://127.0.0.1:9090"
 DEFAULT_MODEL = "Qwen/Qwen3-32B"
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parent / "results" / "cpo_e2e_results.json"
 
+_DNS1123_LABEL_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
+
+
+def _dns1123_label(raw: str) -> str:
+    """Normalize raw into a valid DNS-1123 label (1..63 [a-z0-9-], no edge '-')."""
+    normalized = re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")
+    if len(normalized) > 63:
+        normalized = normalized[:63].rstrip("-")
+    if not normalized:
+        raise ValueError(f"cannot derive non-empty DNS-1123 label from {raw!r}")
+    return normalized
+
 
 def _validate_atespace(atespace: str) -> str:
     clean = atespace.strip().strip("/")
     if any(ch.isspace() for ch in clean):
         raise ValueError(f"atespace must not contain whitespace: {atespace!r}")
+    if clean and not _DNS1123_LABEL_RE.fullmatch(clean):
+        raise ValueError(f"atespace must be a valid DNS-1123 label: {atespace!r}")
     return clean
 
 
@@ -457,6 +472,12 @@ def run_single_turn(
 ) -> dict[str, Any]:
     """Execute one chat completion turn against `xplane` with deterministic `X-Agent-Call-Id` retry."""
     model_clean = _validate_model(model)
+    actor_clean = actor_name.strip()
+    actor_segments = actor_clean.split("/")
+    if len(actor_segments) not in (1, 2) or not all(
+        _DNS1123_LABEL_RE.fullmatch(seg) for seg in actor_segments
+    ):
+        raise ValueError(f"actor_name segments must be valid DNS-1123 labels: {actor_name!r}")
     url = f"{cpo_url.rstrip('/')}/v1/chat/completions"
     payload = {
         "model": model_clean,
@@ -467,7 +488,7 @@ def run_single_turn(
     headers = {
         "X-Agent-Session-Id": session_id,
         "X-Session-Id": session_id,
-        "X-Actor-Name": actor_name,
+        "X-Actor-Name": actor_clean,
         "X-Actor-Role": "in-actor-agent",
         "X-Agent-Call-Id": call_id,
     }
@@ -586,12 +607,13 @@ def run_live_cpo_benchmark(
                 replay_hits = 0
 
                 for r_idx in range(rounds_per_run):
-                    sess_id = f"bench-{mode_name}-r{rep}"
+                    sess_id = _dns1123_label(f"bench-{mode_name}-r{rep}")
                     call_id = f"{sess_id}:turn-{r_idx}:call-0"
+                    actor_label = _dns1123_label(f"actor-{sess_id}")
                     actor_name = (
-                        f"{atespace_clean}/actor-{sess_id}"
+                        f"{atespace_clean}/{actor_label}"
                         if atespace_clean
-                        else f"actor-{sess_id}"
+                        else actor_label
                     )
                     res = run_single_turn(
                         cpo_url=base,
