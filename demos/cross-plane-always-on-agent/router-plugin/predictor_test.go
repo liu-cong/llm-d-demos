@@ -15,9 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/llm-d-incubation/llm-d-demos/shared/go/tracelab"
 )
 
-func buildSyntheticTraceLabFixture(t *testing.T) (string, []Session) {
+func buildSyntheticTraceLabFixture(t *testing.T) (string, []tracelab.Session) {
 	t.Helper()
 	tools := []struct {
 		name string
@@ -35,14 +37,14 @@ func buildSyntheticTraceLabFixture(t *testing.T) (string, []Session) {
 	appendLevels := []int{600, 2200, 6500, 15000}
 	outLevels := []int{25, 100, 220, 450, 900, 2000}
 
-	sessions := make([]Session, 0, 200)
+	sessions := make([]tracelab.Session, 0, 200)
 	var roundPK int64 = 1
 	for i := 0; i < 200; i++ {
 		provider := "claude"
 		if i < 68 {
 			provider = "codex"
 		}
-		rounds := make([]Round, 0, 12)
+		rounds := make([]tracelab.Round, 0, 12)
 		for r := 0; r < 12; r++ {
 			inTok := inputLevels[(i+r)%len(inputLevels)]
 			appTok := appendLevels[(i*3+r)%len(appendLevels)]
@@ -54,19 +56,19 @@ func buildSyntheticTraceLabFixture(t *testing.T) (string, []Session) {
 
 			t1 := tools[(i+r)%len(tools)]
 			lat1 := t1.base + int64((i*17+r*31)%250)
-			tcs := []ToolCall{{ToolName: t1.name, ToolWallLatencyMs: lat1}}
+			tcs := []tracelab.ToolCall{{ToolName: t1.name, ToolWallLatencyMs: lat1}}
 			span := lat1
 			if r%3 == 0 {
 				t2 := tools[(i+r+2)%len(tools)]
 				lat2 := t2.base + int64((i*13+r*19)%180)
-				tcs = append(tcs, ToolCall{ToolName: t2.name, ToolWallLatencyMs: lat2})
+				tcs = append(tcs, tracelab.ToolCall{ToolName: t2.name, ToolWallLatencyMs: lat2})
 				mx := lat1
 				if lat2 > mx {
 					mx = lat2
 				}
 				span = int64(float64(mx) * 1.15)
 			}
-			rounds = append(rounds, Round{
+			rounds = append(rounds, tracelab.Round{
 				RoundPK:             roundPK,
 				RoundIndex:          r,
 				InputTokensTotal:    inTok,
@@ -78,7 +80,7 @@ func buildSyntheticTraceLabFixture(t *testing.T) (string, []Session) {
 			})
 			roundPK++
 		}
-		sessions = append(sessions, Session{
+		sessions = append(sessions, tracelab.Session{
 			SessionID:      "synth-" + strconv.Itoa(1000+i),
 			Provider:       provider,
 			Model:          "Qwen/Qwen3-32B",
@@ -102,17 +104,17 @@ func buildSyntheticTraceLabFixture(t *testing.T) (string, []Session) {
 	return tmpPath, sessions
 }
 
-func loadRealDatasetOrFail(t *testing.T) []Session {
+func loadRealDatasetOrFail(t *testing.T) []tracelab.Session {
 	t.Helper()
 	if envPath := strings.TrimSpace(os.Getenv("DATASET_PATH")); envPath != "" {
-		sessions, err := LoadSessions(envPath)
+		sessions, err := tracelab.LoadSessions(envPath)
 		if err != nil {
 			t.Fatalf("LoadSessions(%q) failed: %v", envPath, err)
 		}
 		return sessions
 	}
 	fixturePath, _ := buildSyntheticTraceLabFixture(t)
-	sessions, err := LoadSessions(fixturePath)
+	sessions, err := tracelab.LoadSessions(fixturePath)
 	if err != nil {
 		t.Fatalf("LoadSessions(synthetic fixture) failed: %v", err)
 	}
@@ -219,7 +221,7 @@ func TestLLMPredictionMonotonicityAndQuantiles(t *testing.T) {
 	if fb.BucketKey != "analytical" || fb.SampleCount != 0 {
 		t.Errorf("expected analytical fallback on nil predictor, got key=%q samples=%d", fb.BucketKey, fb.SampleCount)
 	}
-	wantAnalytical := AnalyticalLLMLatencyMs(10000, 8000, 2000, 200)
+	wantAnalytical := tracelab.AnalyticalLLMLatencyMs(10000, 8000, 2000, 200)
 	if fb.EstimatedMs != wantAnalytical {
 		t.Errorf("analytical estimate = %.2f, want %.2f", fb.EstimatedMs, wantAnalytical)
 	}
@@ -227,7 +229,7 @@ func TestLLMPredictionMonotonicityAndQuantiles(t *testing.T) {
 
 func TestHoldoutSplitAndEvaluation(t *testing.T) {
 	sessions := loadRealDatasetOrFail(t)
-	train, test, err := SplitTrainTest(sessions, 0.5)
+	train, test, err := tracelab.SplitTrainTest(sessions, 0.5)
 	if err != nil {
 		t.Fatalf("SplitTrainTest failed: %v", err)
 	}
@@ -420,19 +422,19 @@ func TestEPPPluginHooksAndHTTPProxyEndToEnd(t *testing.T) {
 }
 
 func TestBoundaryErrors(t *testing.T) {
-	if _, err := LoadSessions("   "); !errors.Is(err, ErrEmptyPath) {
+	if _, err := tracelab.LoadSessions("   "); !errors.Is(err, tracelab.ErrEmptyPath) {
 		t.Errorf("LoadSessions(empty) err = %v, want ErrEmptyPath", err)
 	}
-	if _, err := FitTraceLabPredictor(nil); !errors.Is(err, ErrEmptySessions) {
+	if _, err := FitTraceLabPredictor(nil); !errors.Is(err, tracelab.ErrEmptySessions) {
 		t.Errorf("FitTraceLabPredictor(nil) err = %v, want ErrEmptySessions", err)
 	}
 	if _, err := NewEPPPlugin(nil, PluginConfig{}); !errors.Is(err, ErrNilPredictor) {
 		t.Errorf("NewEPPPlugin(nil) err = %v, want ErrNilPredictor", err)
 	}
-	if _, _, err := SplitTrainTest([]Session{{SessionID: "s1"}}, 0.5); !errors.Is(err, ErrEmptySessions) {
+	if _, _, err := tracelab.SplitTrainTest([]tracelab.Session{{SessionID: "s1"}}, 0.5); !errors.Is(err, tracelab.ErrEmptySessions) {
 		t.Errorf("SplitTrainTest(1) err = %v, want ErrEmptySessions", err)
 	}
-	if _, _, err := SplitTrainTest([]Session{{SessionID: "s1"}, {SessionID: "s2"}}, 1.5); !errors.Is(err, ErrInvalidSplit) {
+	if _, _, err := tracelab.SplitTrainTest([]tracelab.Session{{SessionID: "s1"}, {SessionID: "s2"}}, 1.5); !errors.Is(err, tracelab.ErrInvalidSplit) {
 		t.Errorf("SplitTrainTest(1.5) err = %v, want ErrInvalidSplit", err)
 	}
 }
@@ -440,7 +442,7 @@ func TestBoundaryErrors(t *testing.T) {
 func TestAnalyticalLLMLatencyMatchesPythonModel(t *testing.T) {
 	// Matches bench/test_ablation.py::test_calibrated_physics_constants:
 	// newly_append=12000 (1000ms at 12k tok/s) + prefix=10000 (20ms) + base=120ms + decode=50 (1000ms) = 2140ms.
-	got := AnalyticalLLMLatencyMs(22000, 10000, 12000, 50)
+	got := tracelab.AnalyticalLLMLatencyMs(22000, 10000, 12000, 50)
 	if math.Abs(got-2140.0) > 1e-6 {
 		t.Errorf("AnalyticalLLMLatencyMs(22000, 10000, 12000, 50) = %.4f, want 2140.0", got)
 	}
@@ -448,7 +450,7 @@ func TestAnalyticalLLMLatencyMatchesPythonModel(t *testing.T) {
 
 func TestLoadSessionsGzipAndCorruptFailHard(t *testing.T) {
 	fixturePath, _ := buildSyntheticTraceLabFixture(t)
-	plain, err := LoadSessions(fixturePath)
+	plain, err := tracelab.LoadSessions(fixturePath)
 	if err != nil {
 		t.Fatalf("LoadSessions(plain): %v", err)
 	}
@@ -474,7 +476,7 @@ func TestLoadSessionsGzipAndCorruptFailHard(t *testing.T) {
 		t.Fatalf("write gz file: %v", err)
 	}
 
-	gzSessions, err := LoadSessions(gzPath)
+	gzSessions, err := tracelab.LoadSessions(gzPath)
 	if err != nil {
 		t.Fatalf("LoadSessions(gz): %v", err)
 	}
@@ -490,7 +492,7 @@ func TestLoadSessionsGzipAndCorruptFailHard(t *testing.T) {
 	if err := os.WriteFile(badPath, []byte("not-a-valid-gzip-stream"), 0o600); err != nil {
 		t.Fatalf("write corrupt gz: %v", err)
 	}
-	if _, err := LoadSessions(badPath); err == nil {
+	if _, err := tracelab.LoadSessions(badPath); err == nil {
 		t.Errorf("LoadSessions(corrupt.jsonl.gz) expected error, got nil")
 	}
 }

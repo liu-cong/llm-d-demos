@@ -6,28 +6,45 @@ Delta overlay on [`demos/always-on-sandboxed-agent/`](../always-on-sandboxed-age
 
 ![Cross-Plane Always-On Agent Architecture](docs/images/architecture_overview.png)
 
-## Delta Layout & Part 1 Reuse
+## Overview
 
-This directory intentionally keeps **only** the Part 2 cross-plane additions and reuses `../always-on-sandboxed-agent/` for frontends, transcript storage, and base session routing:
-
-| Layer | Location | What It Provides |
-| :--- | :--- | :--- |
-| **Part 1 Base (Reused)** | `../always-on-sandboxed-agent/` | LibreChat (MIT) + MongoDB PVC (or optional `kagent` / Google ADK Web frontends), headless `session-router`, and base Agent Substrate setup. |
-| **Plane B Predictor Proxy (New)** | `router-plugin/`, `deploy/01-router-predictor.yaml` | Standalone Go proxy implementing `llm-d-router`-shaped `PreRequest` (`E[T_llm]`) and `ResponseComplete` (`E[T_tool]`) hooks plus `vLLM` KV offload gating and proactive `max_tokens=1` prewarm. (POC-only empirical TraceLab lookup table; production online prediction is follow-up work.) |
-| **Shared `xplane` CPO (New)** | `deploy/02-cpo.yaml` | Runs `xplane` in Topology 1 mode (`--infer-mode=direct-sync --in-actor-replay=true`) with a bounded single-flight replay store keyed by `X-Agent-Call-Id`, coordinating Plane A `SuspendActor`/`ResumeActor` and Plane B `SessionControlAPI` archive/prefetch. |
-| **In-Actor Retry Hook (New)** | `actor-shim/cpo_retry_hook.py` | Thin `httpx`/`aiohttp` transport wrapper inside unmodified coding harnesses that stamps `X-Agent-Call-Id` and replays transparently after mid-LLM suspend disconnects or `503 X-CPO-Suspended: true`. |
-| **Observability & Benchmarks (New)** | `deploy/observability/grafana-cross-plane-dashboard.json`, `bench/` | Combined Plane A + Plane B Grafana dashboard, 12-cell live GKE fixed-capacity sweep (`bench/run_live_gke_capacity_bench.py`), and deterministic 100-session TraceLab `v0.0.2` 5-arm ablation (`bench/run_tracelab_ablation.py`). |
-
+- **What it adds on top of Part 1 (`../always-on-sandboxed-agent/`):**
+  - **Plane A (Mid-LLM Actor Suspend & Idempotent Replay):** `xplane` CPO (`deploy/02-cpo.yaml`, `--infer-mode=direct-sync --in-actor-replay=true`) pairs with `actor-shim/cpo_retry_hook.py` to suspend idle gVisor sandboxes during `6-30 s` LLM waits and replay completed responses keyed by `X-Agent-Call-Id` with zero duplicate upstream inference calls.
+  - **Plane B (Mid-Tool KV Cache Offload & Prewarm):** `router-plugin/` (`deploy/01-router-predictor.yaml`) implements `llm-d-router`-shaped `PreRequest` (`E[T_llm]`) and `ResponseComplete` (`E[T_tool]`) hooks calibrated via `../../shared/go/tracelab`, gating `vLLM` `OffloadingConnector` KV offload and proactive `max_tokens=1` prewarm.
+  - **Cross-Plane Benchmarks & Telemetry (`bench/`, `deploy/observability/`):** 12-cell live GKE fixed-capacity sweep, deterministic 100-session TraceLab `v0.0.2` 5-arm ablation, and combined Grafana dashboard.
 - **Deep dive:** [docs/tech_report.md](docs/tech_report.md)
-- **Upstream guides:**
+- **Upstream guides & prerequisites:**
+  - [Shared Upstream Prerequisites](../../shared/docs/upstream-prerequisites.md)
   - [Agent Substrate Guide](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
+  - [Agent Substrate Control Plane (`agent-substrate/substrate`)](https://github.com/agent-substrate/substrate) and [GKE Substrate Setup (`ai-on-gke/substrate-gke`)](https://github.com/ai-on-gke/substrate-gke)
   - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing)
   - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
   - [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
 
+## Repository Structure
+
+| Path | Role | Scope |
+| :--- | :--- | :--- |
+| `Makefile` | Go race tests, `verify`, `deploy`, `deploy-overlay`, `teardown`, and `benchmark` targets | Demo metadata |
+| `OWNERS` | Demo maintainers and approvers | Demo metadata |
+| `README.md` | Delta layout, hardware provenance, prerequisites, and reproduction guide | Demo metadata |
+| `demo.yaml` | Catalog Schema v1 manifest | Demo metadata |
+| `../always-on-sandboxed-agent/` | Part 1 base (`adk-web`, `kagent`, `librechat`, `session-router`) invoked via `--with-base` / `BASE_DIR` | Part 1 base (reused) |
+| `actor-shim/` | In-actor `httpx`/`aiohttp` retry hook (`cpo_retry_hook.py`) and unit tests (`test_cpo_retry_hook.py`) | Part 2 overlay |
+| `deploy/01-router-predictor.yaml` | `router-predictor-proxy` Deployment and Service mounting `ConfigMap/tracelab-replay-dataset` | Part 2 overlay |
+| `deploy/02-cpo.yaml` | `xplane` CPO Topology 1 ServiceAccount, Deployment, and Service | Part 2 overlay |
+| `deploy/deploy.sh` | Layered installer (`--base-dir`, `--frontend`, `--with-base`, `--overlay-only`, `--dry-run`, `--teardown`) | Part 2 overlay |
+| `deploy/observability/` | Combined Plane A + Plane B Grafana dashboard (`grafana-cross-plane-dashboard.json`) | Part 2 overlay |
+| `router-plugin/` | Go `router-predictor-proxy` (`predictor.go`, `epp_plugin.go`, `predictor_test.go`, `Dockerfile`) | Part 2 overlay |
+| `bench/` | Live GKE capacity sweep, E2E CPO bench, TraceLab ablation, chart scripts, and JSON results | Benchmarks & docs |
+| `docs/` | Technical report (`tech_report.md`) and canonical PNG figures (`docs/images/`) | Benchmarks & docs |
+| `../../shared/deploy/lib.sh` | Shared `require_frontend`, `render_template`, `sync_tracelab_configmap`, and `normalize_image_registry` helpers | Shared (../../shared/) |
+| `../../shared/docs/upstream-prerequisites.md` | Canonical checklist for upstream `llm-d`, `substrate`, and `substrate-gke` | Shared (../../shared/) |
+| `../../shared/go/tracelab/` | Pure-stdlib Go 1.23 TraceLab JSONL loader, train/test split, analytical model, and tool classifier | Shared (../../shared/) |
+
 ## Live Cluster Deployment & Reference Environment
 
-The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto a Kubernetes cluster running Part 1 (`../always-on-sandboxed-agent/`), Agent Substrate, and the upstream `llm-d` `agent-substrate` inference stack (referenced directly below without duplicating modelserver or router YAMLs).
+The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto a Kubernetes cluster running Part 1 (`../always-on-sandboxed-agent/`), Agent Substrate, and the upstream `llm-d` `agent-substrate` inference stack (see [Shared Upstream Prerequisites](../../shared/docs/upstream-prerequisites.md)).
 
 - **Recommended upstream deployment recipe:** Deploy [`guides/agent-substrate/modelserver`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) (`Qwen/Qwen3-32B`, `2x TP=2` H100/A100-80GB GPU default with `OffloadingConnector` Host-DRAM offload and `--max-model-len=65536`; optional TPU v7x GKE overlay) and [`guides/agent-substrate/router`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) (`agent-substrate.values.yaml`, exposing `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80/v1`).
 - **Saved benchmark hardware provenance (recorded JSONs in `bench/results/`):** The 12-cell live GKE capacity sweep (`bench/results/live_gke_capacity_results.json`) was recorded on a fixed 4-slot `ateworker-gvisor` pool backed by `8x NVIDIA A100-SXM4-40GB` GPUs (`2x TP=4` replicas) running `vLLM v0.31.0` (`OffloadingConnector`, `128 GiB` Host-DRAM KV offload per pod) and `Qwen/Qwen3-32B`:
@@ -52,26 +69,33 @@ The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto 
    - **Plane A (mid-LLM actor suspend and replay)** works out of the box with upstream `guides/agent-substrate/router`.
    - **Plane B KV hints (`SESSION_CONTROL_URL` `:9002`)** require the experimental `SessionControlAPI` endpoint (`/v1alpha/sessions/{id}/{archive,prefetch}`, see [docs/tech_report.md](docs/tech_report.md#ref-13)).
 2. **Part 1 Base Demo:** Check out `demos/always-on-sandboxed-agent/` alongside this directory (or pass `--base-dir <path>` / `BASE_DIR=<path>`). If Part 1 is already deployed in `${NAMESPACE}`, pass `--overlay-only` (or run `make deploy-overlay`).
-3. **TraceLab Dataset ConfigMap:** Provide `TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` (compressed automatically into ConfigMap `tracelab-replay-dataset` under 700 KB) or pre-create `tracelab-replay-dataset` in `${NAMESPACE}`.
+3. **TraceLab Dataset ConfigMap:** Provide `TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` (compressed automatically via `sync_tracelab_configmap` into ConfigMap `tracelab-replay-dataset` under 700 KB) or pre-create `tracelab-replay-dataset` in `${NAMESPACE}`.
 4. **Agent Substrate Access:** Grant ServiceAccount `cpo` `editor` permissions on `${INTERACTIVE_ATESPACE}` and label `${NAMESPACE}` with `ate.dev/api-access=true`.
-5. **Images:** Build and push `router-predictor-proxy` (`router-plugin/Dockerfile`) and `xplane` to `${IMAGE_REPO}`.
+5. **Images:** Build `router-predictor-proxy` from the **repository root** (`llm-d-demos/`) so `router-plugin/Dockerfile` can consume `shared/go/tracelab/`, and push alongside `xplane` to `${IMAGE_REGISTRY}`:
+   ```bash
+   export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
+   docker build -f demos/cross-plane-always-on-agent/router-plugin/Dockerfile \
+     -t "${IMAGE_REGISTRY}/router-predictor-proxy:latest" .
+   ```
 
 ### Deploy & Reproduce
+
+When invoking Part 1 (`--with-base` or `deploy` without `--overlay-only`), `FRONTEND` is required (`adk-web`, `kagent`, or `librechat`, with no default):
 
 ```bash
 # Preview Part 2 cross-plane manifests standalone (works without Part 1 checked out)
 ./deploy/deploy.sh --dry-run
 
-# Preview full stacked Part 1 + Part 2 manifests (when ../always-on-sandboxed-agent is present)
-./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --dry-run
+# Preview full stacked Part 1 + Part 2 manifests (explicit --frontend required)
+./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --dry-run
 
-# Deploy Part 1 base (default FRONTEND=librechat; also supports kagent|adk-web) + Part 2 overlay
-export IMAGE_REPO="your-registry.example.com/your-project/llmd-demos"
+# Deploy Part 1 base (adk-web | kagent | librechat) + Part 2 overlay
+export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
 export NAMESPACE="llm-d-agent-substrate"
 export TRACELAB_DATASET_FILE="/path/to/replay_sessions.jsonl"
-make -C demos/cross-plane-always-on-agent deploy
+make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web
 
-# Or layer ONLY Part 2 onto an already-running Part 1 namespace
+# Or layer ONLY Part 2 onto an already-running Part 1 namespace (no FRONTEND needed)
 make -C demos/cross-plane-always-on-agent deploy-overlay
 
 # Optional: reproduce the live fixed-capacity sweep (inside cluster bench-driver)
@@ -86,8 +110,8 @@ Import `deploy/observability/grafana-cross-plane-dashboard.json` into Grafana fo
 
 ## Architecture
 
-1. **Part 1 Interactive Front Door (`../always-on-sandboxed-agent/`):** LibreChat (MIT), MongoDB (`mongodb-data` PVC), headless `session-router` (plus optional `kagent` / ADK Web frontends), Agent Substrate SPIFFE mTLS ingress, and `IdleSuspender`.
-2. **Router Predictor Proxy (`router-plugin/`):** Standalone Go proxy implementing `llm-d-router`-shaped `PreRequest` (`E[T_llm]`) and `ResponseComplete` (`E[T_tool]`) hooks plus `vLLM` KV offload gating and proactive `max_tokens=1` prewarm.
+1. **Part 1 Interactive Front Door (`../always-on-sandboxed-agent/`):** Symmetric frontends (**Google ADK Web**, **kagent**, or **LibreChat (MIT)**), headless `session-router`, Agent Substrate SPIFFE mTLS ingress, and `IdleSuspender`.
+2. **Router Predictor Proxy (`router-plugin/`):** Standalone Go proxy implementing `llm-d-router`-shaped `PreRequest` (`E[T_llm]`) and `ResponseComplete` (`E[T_tool]`) hooks via `../../shared/go/tracelab`, plus `vLLM` KV offload gating and proactive `max_tokens=1` prewarm.
 3. **Shared Cross-Plane Orchestrator (`xplane`, `deploy/02-cpo.yaml`):** Topology 1 replay orchestrator coordinating Plane A `SuspendActor`/`ResumeActor` and Plane B `SessionControlAPI` archive/prefetch.
 4. **In-Actor Retry Hook (`actor-shim/cpo_retry_hook.py`):** Thin `httpx`/`aiohttp` transport wrapper inside unmodified coding harnesses that stamps deterministic `X-Agent-Call-Id` headers and replays transparently after mid-LLM suspend disconnects or `503 X-CPO-Suspended: true`.
 
@@ -100,6 +124,6 @@ Remove the Part 2 cross-plane workloads (`router-predictor-proxy`, `cpo`, and `t
 ```bash
 make -C demos/cross-plane-always-on-agent teardown
 
-# To also tear down Part 1 base workloads:
-./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --teardown
+# To also tear down Part 1 base workloads (requires --frontend):
+./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --teardown
 ```

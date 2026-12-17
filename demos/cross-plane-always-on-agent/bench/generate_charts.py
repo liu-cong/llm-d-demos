@@ -3,8 +3,8 @@
 """Generate publication-grade charts directly from bench/results/ablation_results.json.
 
 Outputs:
-  - bench/results/ablation_savings.png
-  - bench/results/latency_overhead_and_sensitivity.png
+  - docs/images/ablation_savings.png
+  - docs/images/latency_overhead_and_sensitivity.png
 
 All plotted values are loaded strictly from ablation_results.json (zero hardcoded metrics).
 """
@@ -24,7 +24,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 DEFAULT_RESULTS_PATH = Path(__file__).resolve().parent / "results" / "ablation_results.json"
-DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "results"
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "images"
 
 # Clean, colorblind-safe technical palette
 C_BLUE = "#1d4ed8"

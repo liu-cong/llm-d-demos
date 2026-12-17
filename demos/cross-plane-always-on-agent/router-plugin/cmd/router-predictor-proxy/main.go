@@ -14,11 +14,12 @@ import (
 	"time"
 
 	routerplugin "github.com/llm-d-incubation/llm-d-demos/demos/cross-plane-always-on-agent/router-plugin"
+	"github.com/llm-d-incubation/llm-d-demos/shared/go/tracelab"
 )
 
 func main() {
 	port := flag.Int("port", envInt("PORT", 8086), "HTTP listen port")
-	defaultDataset := envString("DATASET_PATH", envString("TRACELAB_PATH", routerplugin.DefaultDatasetPath))
+	defaultDataset, _ := tracelab.DefaultDatasetPath()
 	datasetPath := flag.String("dataset", defaultDataset, "Path to TraceLab replay_sessions.jsonl or .jsonl.gz")
 	tracelabPath := flag.String("tracelab-path", "", "Alias for --dataset (TraceLab replay_sessions.jsonl or .jsonl.gz)")
 	upstreamURL := flag.String("upstream", envString("UPSTREAM_URL", ""), "Upstream vLLM/llm-d base URL")

@@ -37,12 +37,11 @@ from run_tracelab_ablation import percentile, round2, round4
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_XPLANE_DIR = Path(os.environ.get("XPLANE_DIR", str(Path.home() / "projects/xplane")))
-DEFAULT_DATASET_PATH = Path(
-    os.environ.get(
-        "DATASET_PATH",
-        str(Path.home() / "projects/benchmarks/run-20261208-kv-demotion-poc/data/replay_sessions.jsonl"),
-    )
+_DEFAULT_DATASET_ENV = (
+    os.environ.get("DATASET_PATH", "").strip()
+    or os.environ.get("TRACELAB_PATH", "").strip()
 )
+DEFAULT_DATASET_PATH = Path(_DEFAULT_DATASET_ENV) if _DEFAULT_DATASET_ENV else None
 DEFAULT_CPO_ADMIN_URL = "http://127.0.0.1:9090"
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parent / "results" / "cpo_e2e_results.json"
 
@@ -222,7 +221,7 @@ def _router_proxy_needs_rebuild(binary_path: Path, repo_root: Path = REPO_ROOT) 
         return True
     bin_mtime = binary_path.stat().st_mtime_ns
     source_dir = repo_root / "router-plugin"
-    go_mod = repo_root / "go.mod"
+    go_mod = source_dir / "go.mod"
     if go_mod.is_file() and go_mod.stat().st_mtime_ns > bin_mtime:
         return True
     for src in source_dir.rglob("*.go"):
@@ -237,8 +236,8 @@ def resolve_router_proxy_binary(tmp_dir: Path) -> Path:
     if not _router_proxy_needs_rebuild(prebuilt):
         return prebuilt
     subprocess.run(
-        ["go", "build", "-o", str(prebuilt), "./router-plugin/cmd/router-predictor-proxy"],
-        cwd=str(REPO_ROOT),
+        ["go", "build", "-o", str(prebuilt), "./cmd/router-predictor-proxy"],
+        cwd=str(REPO_ROOT / "router-plugin"),
         check=True,
     )
     return prebuilt
@@ -249,11 +248,13 @@ def spawn_local_xplane_stack(
     *,
     xplane_bin: Path | None = None,
     xplane_dir: Path = DEFAULT_XPLANE_DIR,
-    dataset_path: Path = DEFAULT_DATASET_PATH,
+    dataset_path: Path | None = DEFAULT_DATASET_PATH,
 ) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """Spawn router-predictor-proxy + loopback ateapi-http + real `xplane` Topology 1."""
-    if not dataset_path.is_file():
-        raise FileNotFoundError(f"TraceLab dataset not found at {dataset_path}")
+    if dataset_path is None or not dataset_path.is_file():
+        raise FileNotFoundError(
+            "TraceLab dataset not found; pass --dataset /path/to/replay_sessions.jsonl or set DATASET_PATH"
+        )
 
     ate_counts = {"suspend": 0, "resume": 0}
     ate_lock = threading.Lock()

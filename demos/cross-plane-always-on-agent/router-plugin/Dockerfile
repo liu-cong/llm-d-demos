@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Multi-stage build for the TraceLab-calibrated llm-d Router Predictor Proxy.
 #
-# Build from demos/cross-plane-always-on-agent/router-plugin/:
-#   docker build -t your-registry.example.com/your-project/llmd-demos/router-predictor-proxy:latest .
+# Build from repository root (`llm-d-demos/`):
+#   docker build -f demos/cross-plane-always-on-agent/router-plugin/Dockerfile \
+#     -t your-registry.example.com/your-project/llmd-demos/router-predictor-proxy:latest .
 #
 # At runtime, mount the gzipped TraceLab replay corpus (replay_sessions.jsonl.gz,
 # ~156 KiB, well under Kubernetes's 1 MiB ConfigMap etcd limit) at /etc/tracelab
@@ -11,9 +12,11 @@ FROM golang:1.23-alpine AS builder
 
 WORKDIR /src
 
-COPY go.mod ./
-COPY . ./
+COPY shared/go/tracelab ./shared/go/tracelab
+COPY demos/cross-plane-always-on-agent/router-plugin/go.mod ./demos/cross-plane-always-on-agent/router-plugin/
+COPY demos/cross-plane-always-on-agent/router-plugin ./demos/cross-plane-always-on-agent/router-plugin
 
+WORKDIR /src/demos/cross-plane-always-on-agent/router-plugin
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
     -o /out/router-predictor-proxy \
     ./cmd/router-predictor-proxy

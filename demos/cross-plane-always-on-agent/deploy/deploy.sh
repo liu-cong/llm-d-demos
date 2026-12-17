@@ -5,33 +5,36 @@
 #   - router-predictor-proxy (deploy/01-router-predictor.yaml)
 #   - shared xplane CPO in Topology 1 mode (deploy/02-cpo.yaml)
 #
-# Reuses Part 1 (`../always-on-sandboxed-agent/`) for base manifests and frontends
-# (LibreChat MIT default, plus optional kagent or Google ADK Web).
+# Reuses Part 1 (`../always-on-sandboxed-agent/`) for base manifests and
+# symmetric frontends (`adk-web`, `kagent`, `librechat`; no default).
 #
-# Supports `--base-dir <path>`, `--frontend librechat|kagent|adk-web`,
+# Supports `--base-dir <path>`, `--frontend adk-web|kagent|librechat`,
 # `--with-base`, `--overlay-only`, `--dry-run`, and `--teardown`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${DEMO_DIR}/../.." && pwd)"
+
+# shellcheck source=../../shared/deploy/lib.sh
+source "${REPO_ROOT}/shared/deploy/lib.sh"
 
 BASE_DIR="${BASE_DIR:-${DEMO_DIR}/../always-on-sandboxed-agent}"
 BASE_DIR_EXPLICIT=0
-FRONTEND="${FRONTEND:-librechat}"
+FRONTEND="${FRONTEND:-}"
 WITH_BASE=0
 OVERLAY_ONLY=0
 MODE="apply"
 
 NAMESPACE="${NAMESPACE:-llm-d-agent-substrate}"
-INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
-ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-hermes-interactive}"
+# Harness-neutral defaults; set ACTOR_TEMPLATE=hermes-interactive or opencode-interactive
+# (with matching INTERACTIVE_ATESPACE) for a specific coding harness.
+INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-interactive}"
+ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-interactive-agent}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 
-IMAGE_REPO="${IMAGE_REPO:-${IMAGE_REGISTRY:-your-registry.example.com/your-project/llmd-demos}}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
-ROUTER_PREDICTOR_IMAGE="${ROUTER_PREDICTOR_IMAGE:-${IMAGE_REPO}/router-predictor-proxy:${IMAGE_TAG}}"
-XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REPO}/xplane:v0.1.0}}"
 
 # Standardize on upstream guides/agent-substrate/router service DNS (:80 works out of the box for Plane A;
 # Plane B KV hints on SESSION_CONTROL_URL :9002 require the experimental SessionControlAPI endpoint).
@@ -52,8 +55,9 @@ layered on top of Part 1 (../always-on-sandboxed-agent/).
 
 Options:
   --base-dir <path>                 Path to Part 1 demo (default: ../always-on-sandboxed-agent)
-  --frontend <librechat|kagent|adk-web>
-                                    Frontend passed to Part 1 base deploy (default: librechat)
+  --frontend <adk-web|kagent|librechat>
+                                    Frontend passed to Part 1 base (required when Part 1 is
+                                    invoked via --with-base or apply without --overlay-only)
   --with-base                       Include Part 1 base manifests in --dry-run or --teardown
   --overlay-only                    In apply mode, skip Part 1 deploy (requires Part 1 running)
   --dry-run                         Render Kubernetes manifests to stdout without cluster access
@@ -81,7 +85,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --base-dir)
-      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
         echo "ERROR: --base-dir requires a non-empty path" >&2
         exit 1
       fi
@@ -90,8 +94,9 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --frontend)
-      if [[ $# -lt 2 || -z "${2:-}" ]]; then
-        echo "ERROR: --frontend requires a value (librechat|kagent|adk-web)" >&2
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --frontend requires a value (adk-web|kagent|librechat)" >&2
+        usage >&2
         exit 1
       fi
       FRONTEND="$2"
@@ -108,17 +113,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "${FRONTEND}" in
-  librechat|kagent|adk-web) ;;
-  *)
-    echo "ERROR: unsupported FRONTEND '${FRONTEND}' (supported: librechat, kagent, adk-web)" >&2
-    exit 1
-    ;;
-esac
-
 if (( WITH_BASE == 1 && OVERLAY_ONLY == 1 )); then
   echo "ERROR: --with-base and --overlay-only are mutually exclusive" >&2
   exit 1
+fi
+
+if (( WITH_BASE == 1 )) || [[ "${MODE}" == "apply" && "${OVERLAY_ONLY}" -eq 0 ]]; then
+  require_frontend "${FRONTEND}" usage
+elif [[ -n "$(trim_ws "${FRONTEND}")" ]]; then
+  require_frontend "${FRONTEND}" usage
 fi
 
 require_base_deploy() {
@@ -134,8 +137,13 @@ if (( BASE_DIR_EXPLICIT == 1 || WITH_BASE == 1 )); then
   require_base_deploy
 fi
 
+normalize_image_registry
+
+ROUTER_PREDICTOR_IMAGE="${ROUTER_PREDICTOR_IMAGE:-${IMAGE_REGISTRY}/router-predictor-proxy:${IMAGE_TAG}}"
+XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REGISTRY}/xplane:v0.1.0}}"
+
 export NAMESPACE INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
-export IMAGE_REPO IMAGE_TAG
+export IMAGE_REGISTRY IMAGE_REPO IMAGE_TAG
 export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE
 export UPSTREAM_LLMD_URL SESSION_CONTROL_URL WAKE_URL_TEMPLATE
 export CPO_ACTOR_BACKEND ATE_API_ENDPOINT ATENET_ADDR
@@ -147,48 +155,23 @@ MANIFESTS=(
   "${SCRIPT_DIR}/02-cpo.yaml"
 )
 
-render_manifest() {
-  local manifest="$1"
-  local rendered
-  if command -v envsubst >/dev/null 2>&1; then
-    rendered="$(envsubst "${VARS}" < "${manifest}")"
-  else
-    rendered="$(python3 -c '
-import os, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), m.group(0)), text))
-' "${manifest}")"
-  fi
-  if grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}"; then
-    echo "ERROR: unresolved template variable(s) in $(basename "${manifest}"):" >&2
-    grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}" >&2
-    exit 1
-  fi
-  printf '%s\n' "${rendered}"
-}
-
 if [[ "${MODE}" == "dry-run" ]]; then
   if (( WITH_BASE == 1 )); then
     "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --dry-run
   fi
   for manifest in "${MANIFESTS[@]}"; do
     echo "---"
-    render_manifest "${manifest}"
+    render_template "${manifest}" "${VARS}"
   done
   exit 0
 fi
 
-for cmd in kubectl gzip; do
-  if ! command -v "${cmd}" >/dev/null 2>&1; then
-    echo "ERROR: required command '${cmd}' not found in PATH" >&2
-    exit 1
-  fi
-done
+require_cmd kubectl
 
 if [[ "${MODE}" == "teardown" ]]; then
   echo "==> Removing Part 2 cross-plane workloads from namespace ${NAMESPACE}..."
   for manifest in "${MANIFESTS[@]}"; do
-    render_manifest "${manifest}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+    render_template "${manifest}" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
   done
   kubectl -n "${NAMESPACE}" delete configmap tracelab-replay-dataset --ignore-not-found=true
   if (( WITH_BASE == 1 )); then
@@ -215,33 +198,11 @@ else
   "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}"
 fi
 
-if [[ -f "${TRACELAB_DATASET_FILE}" ]]; then
-  TMP_GZ_DIR="$(mktemp -d)"
-  trap 'rm -rf "${TMP_GZ_DIR}"' EXIT
-  GZ_FILE="${TMP_GZ_DIR}/replay_sessions.jsonl.gz"
-  if [[ "${TRACELAB_DATASET_FILE}" == *.gz ]]; then
-    cp "${TRACELAB_DATASET_FILE}" "${GZ_FILE}"
-  else
-    gzip -c -9 "${TRACELAB_DATASET_FILE}" > "${GZ_FILE}"
-  fi
-  GZ_BYTES="$(wc -c < "${GZ_FILE}")"
-  if (( GZ_BYTES > 700000 )); then
-    echo "ERROR: compressed TraceLab dataset (${GZ_BYTES} bytes) too large for Kubernetes 1 MiB ConfigMap limit" >&2
-    exit 1
-  fi
-  echo "==> Syncing ConfigMap tracelab-replay-dataset (${GZ_BYTES} bytes) from ${TRACELAB_DATASET_FILE}"
-  kubectl -n "${NAMESPACE}" create configmap tracelab-replay-dataset \
-    --from-file=replay_sessions.jsonl.gz="${GZ_FILE}" \
-    --dry-run=client -o yaml | kubectl apply -f -
-elif ! kubectl -n "${NAMESPACE}" get configmap tracelab-replay-dataset >/dev/null 2>&1; then
-  echo "ERROR: ${TRACELAB_DATASET_FILE} not found locally and ConfigMap 'tracelab-replay-dataset' does not exist in '${NAMESPACE}'." >&2
-  echo "       Set TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl (or pre-create the ConfigMap)." >&2
-  exit 1
-fi
+sync_tracelab_configmap "${NAMESPACE}" "${TRACELAB_DATASET_FILE}" kubectl
 
 for manifest in "${MANIFESTS[@]}"; do
   echo "==> Applying $(basename "${manifest}")"
-  render_manifest "${manifest}" | kubectl -n "${NAMESPACE}" apply -f -
+  render_template "${manifest}" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
 done
 
 echo "==> Waiting for Part 2 cross-plane rollouts in ${NAMESPACE}..."

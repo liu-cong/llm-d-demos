@@ -3,8 +3,8 @@
 """Generate publication-grade charts directly from live GKE capacity benchmark JSON.
 
 Outputs:
-  - bench/results/live_gke_capacity_sweep.png
-  - bench/results/live_gke_latency_and_resources.png
+  - docs/images/live_gke_capacity_sweep.png
+  - docs/images/live_gke_latency_and_resources.png
 
 All plotted values are loaded strictly from bench/results/live_gke_capacity_results.json
 (zero hardcoded metrics, zero U+2014 em-dashes).
@@ -27,7 +27,7 @@ import numpy as np
 DEFAULT_RESULTS_PATH = (
     Path(__file__).resolve().parent / "results" / "live_gke_capacity_results.json"
 )
-DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "results"
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "images"
 
 # Colorblind-safe technical palette matching bench/generate_charts.py
 ARM_ORDER = [

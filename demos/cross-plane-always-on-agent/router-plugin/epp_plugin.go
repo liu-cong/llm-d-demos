@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/llm-d-incubation/llm-d-demos/shared/go/tracelab"
+)
+
+// Sentinel errors returned at package boundaries.
+var (
+	ErrInvalidConfig   = errors.New("routerplugin: invalid configuration")
+	ErrInvalidPayload  = errors.New("routerplugin: invalid request payload")
+	ErrNilPredictor    = errors.New("routerplugin: predictor must not be nil")
+	ErrUpstreamMissing = errors.New("routerplugin: upstream URL is not configured")
 )
 
 // Cross-plane advisory HTTP headers aligned with the co-design spec and CPO contracts.
@@ -203,7 +214,7 @@ func (p *EPPPlugin) ResponseComplete(_ context.Context, _ PreRequestInput, respB
 	if prewarmDelay < 0 {
 		prewarmDelay = 0
 	}
-	prewarmDelay = round2(prewarmDelay)
+	prewarmDelay = tracelab.Round2(prewarmDelay)
 
 	headers := map[string]string{
 		HeaderToolWaitEstimateMs:   formatFloat(pred.EstimatedMs),
@@ -637,7 +648,7 @@ func (h *ProxyHandler) handleSessionPrefetch(w http.ResponseWriter, r *http.Requ
 		http.Error(w, fmt.Sprintf("read upstream prewarm response: %v", err), http.StatusBadGateway)
 		return
 	}
-	elapsedMs := round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+	elapsedMs := tracelab.Round2(float64(time.Since(t0).Microseconds()) / 1000.0)
 	if upResp.StatusCode >= 400 {
 		h.prefetchVLLMErr.Add(1)
 		http.Error(w, fmt.Sprintf("upstream vLLM prewarm returned HTTP %d: %s", upResp.StatusCode, strings.TrimSpace(string(upBody))), http.StatusBadGateway)
@@ -768,7 +779,7 @@ func (h *ProxyHandler) handlePredictTool(w http.ResponseWriter, r *http.Request)
 		if prewarmDelay < 0 {
 			prewarmDelay = 0
 		}
-		prewarmDelay = round2(prewarmDelay)
+		prewarmDelay = tracelab.Round2(prewarmDelay)
 		hints = ResponseCompleteHints{
 			ToolNames:            req.ToolNames,
 			Prediction:           pred,
@@ -1124,5 +1135,5 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func formatFloat(v float64) string {
-	return strconv.FormatFloat(round2(v), 'f', -1, 64)
+	return strconv.FormatFloat(tracelab.Round2(v), 'f', -1, 64)
 }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	"github.com/llm-d-incubation/llm-d-demos/shared/go/tracelab"
 )
 
 const (
@@ -35,14 +37,6 @@ type ToolPrediction struct {
 	P90Ms        float64 `json:"p90_ms"`
 	DominantTool string  `json:"dominant_tool"`
 	SampleCount  int     `json:"sample_count"`
-}
-
-// QuantileStats captures empirical quantiles for a single bucket or tool name.
-type QuantileStats struct {
-	Count int     `json:"count"`
-	P50Ms float64 `json:"p50_ms"`
-	P75Ms float64 `json:"p75_ms"`
-	P90Ms float64 `json:"p90_ms"`
 }
 
 // ToolQuantileStats exports per-tool empirical latency stats for inspection.
@@ -123,19 +117,19 @@ type TraceLabPredictor struct {
 	fittedRounds   int
 	fittedTools    int
 
-	llm3D     map[bucketKey3D]QuantileStats
-	llm2D     map[bucketKey2D]QuantileStats
-	llm1D     map[int]QuantileStats
-	llmGlobal QuantileStats
+	llm3D     map[bucketKey3D]tracelab.QuantileStats
+	llm2D     map[bucketKey2D]tracelab.QuantileStats
+	llm1D     map[int]tracelab.QuantileStats
+	llmGlobal tracelab.QuantileStats
 
 	toolStats           map[string]ToolQuantileStats
-	toolGlobal          QuantileStats
+	toolGlobal          tracelab.QuantileStats
 	multiToolSpanFactor float64
 }
 
 // LoadTraceLabPredictor loads sessions from jsonlPath and fits a TraceLabPredictor.
 func LoadTraceLabPredictor(jsonlPath string) (*TraceLabPredictor, error) {
-	sessions, err := LoadSessions(jsonlPath)
+	sessions, err := tracelab.LoadSessions(jsonlPath)
 	if err != nil {
 		return nil, err
 	}
@@ -144,9 +138,9 @@ func LoadTraceLabPredictor(jsonlPath string) (*TraceLabPredictor, error) {
 
 // FitTraceLabPredictor fits the 3D/2D/1D LLM empirical quantile tables and
 // per-tool quantile tables strictly from the provided training sessions.
-func FitTraceLabPredictor(sessions []Session) (*TraceLabPredictor, error) {
+func FitTraceLabPredictor(sessions []tracelab.Session) (*TraceLabPredictor, error) {
 	if len(sessions) == 0 {
-		return nil, ErrEmptySessions
+		return nil, tracelab.ErrEmptySessions
 	}
 
 	llm3DSamples := make(map[bucketKey3D][]float64)
@@ -163,7 +157,7 @@ func FitTraceLabPredictor(sessions []Session) (*TraceLabPredictor, error) {
 
 	for _, sess := range sessions {
 		for _, r := range sess.Rounds {
-			llmMs := EstimateRoundLLMLatencyMs(r)
+			llmMs := tracelab.EstimateRoundLLMLatencyMs(r)
 			if llmMs < 0 {
 				llmMs = 0
 			}
@@ -183,7 +177,7 @@ func FitTraceLabPredictor(sessions []Session) (*TraceLabPredictor, error) {
 			if len(r.ToolCalls) > 0 {
 				var maxSingle int64
 				for _, tc := range r.ToolCalls {
-					norm := normalizeToolName(tc.ToolName)
+					norm := tracelab.NormalizeToolName(tc.ToolName)
 					if norm == "" {
 						continue
 					}
@@ -209,48 +203,48 @@ func FitTraceLabPredictor(sessions []Session) (*TraceLabPredictor, error) {
 	}
 
 	if fittedRounds == 0 {
-		return nil, fmt.Errorf("%w: provided sessions contained 0 rounds", ErrEmptySessions)
+		return nil, fmt.Errorf("%w: provided sessions contained 0 rounds", tracelab.ErrEmptySessions)
 	}
 
 	p := &TraceLabPredictor{
 		fittedSessions:      len(sessions),
 		fittedRounds:        fittedRounds,
 		fittedTools:         fittedTools,
-		llm3D:               make(map[bucketKey3D]QuantileStats, len(llm3DSamples)),
-		llm2D:               make(map[bucketKey2D]QuantileStats, len(llm2DSamples)),
-		llm1D:               make(map[int]QuantileStats, len(llm1DSamples)),
+		llm3D:               make(map[bucketKey3D]tracelab.QuantileStats, len(llm3DSamples)),
+		llm2D:               make(map[bucketKey2D]tracelab.QuantileStats, len(llm2DSamples)),
+		llm1D:               make(map[int]tracelab.QuantileStats, len(llm1DSamples)),
 		toolStats:           make(map[string]ToolQuantileStats, len(toolSamples)),
 		multiToolSpanFactor: defaultMultiToolFactor,
 	}
 
 	for k, vals := range llm3DSamples {
-		p.llm3D[k] = computeQuantiles(vals)
+		p.llm3D[k] = tracelab.ComputeQuantiles(vals)
 	}
 	for k, vals := range llm2DSamples {
-		p.llm2D[k] = computeQuantiles(vals)
+		p.llm2D[k] = tracelab.ComputeQuantiles(vals)
 	}
 	for k, vals := range llm1DSamples {
-		p.llm1D[k] = computeQuantiles(vals)
+		p.llm1D[k] = tracelab.ComputeQuantiles(vals)
 	}
-	p.llmGlobal = computeQuantiles(llmAll)
+	p.llmGlobal = tracelab.ComputeQuantiles(llmAll)
 
 	for name, vals := range toolSamples {
-		q := computeQuantiles(vals)
+		q := tracelab.ComputeQuantiles(vals)
 		p.toolStats[name] = ToolQuantileStats{
 			ToolName: name,
 			Count:    q.Count,
 			P50Ms:    q.P50Ms,
 			P75Ms:    q.P75Ms,
 			P90Ms:    q.P90Ms,
-			Stateful: IsStatefulTool(name),
+			Stateful: tracelab.IsStatefulTool(name),
 		}
 	}
 	if len(toolAll) > 0 {
-		p.toolGlobal = computeQuantiles(toolAll)
+		p.toolGlobal = tracelab.ComputeQuantiles(toolAll)
 	}
 	if len(multiToolRatios) > 0 {
 		sort.Float64s(multiToolRatios)
-		p.multiToolSpanFactor = round2(percentileSorted(multiToolRatios, 0.50))
+		p.multiToolSpanFactor = tracelab.Round2(tracelab.PercentileSorted(multiToolRatios, 0.50))
 		if p.multiToolSpanFactor < 1.0 {
 			p.multiToolSpanFactor = 1.0
 		}
@@ -285,18 +279,18 @@ func (p *TraceLabPredictor) PredictLLMLatency(inputTokens, prefixTokens, appendT
 	outB := bucketOutputTokens(estOutputTokens)
 
 	if p == nil || p.fittedRounds == 0 {
-		est := AnalyticalLLMLatencyMs(inputTokens, prefixTokens, appendTokens, estOutputTokens) + queueWaitMs
+		est := tracelab.AnalyticalLLMLatencyMs(inputTokens, prefixTokens, appendTokens, estOutputTokens) + queueWaitMs
 		return LLMPrediction{
-			EstimatedMs: round2(est),
-			P50Ms:       round2(est),
-			P75Ms:       round2(est),
-			P90Ms:       round2(est),
+			EstimatedMs: tracelab.Round2(est),
+			P50Ms:       tracelab.Round2(est),
+			P75Ms:       tracelab.Round2(est),
+			P90Ms:       tracelab.Round2(est),
 			BucketKey:   "analytical",
 			SampleCount: 0,
 		}
 	}
 
-	var q QuantileStats
+	var q tracelab.QuantileStats
 	var bucketKey string
 
 	k3 := bucketKey3D{inputBucket: inB, appendBucket: appB, outputBucket: outB}
@@ -316,22 +310,22 @@ func (p *TraceLabPredictor) PredictLLMLatency(inputTokens, prefixTokens, appendT
 		q = p.llmGlobal
 		bucketKey = "global"
 	default:
-		est := AnalyticalLLMLatencyMs(inputTokens, prefixTokens, appendTokens, estOutputTokens) + queueWaitMs
+		est := tracelab.AnalyticalLLMLatencyMs(inputTokens, prefixTokens, appendTokens, estOutputTokens) + queueWaitMs
 		return LLMPrediction{
-			EstimatedMs: round2(est),
-			P50Ms:       round2(est),
-			P75Ms:       round2(est),
-			P90Ms:       round2(est),
+			EstimatedMs: tracelab.Round2(est),
+			P50Ms:       tracelab.Round2(est),
+			P75Ms:       tracelab.Round2(est),
+			P90Ms:       tracelab.Round2(est),
 			BucketKey:   "analytical",
 			SampleCount: 0,
 		}
 	}
 
 	return LLMPrediction{
-		EstimatedMs: round2(q.P50Ms + queueWaitMs),
-		P50Ms:       round2(q.P50Ms + queueWaitMs),
-		P75Ms:       round2(q.P75Ms + queueWaitMs),
-		P90Ms:       round2(q.P90Ms + queueWaitMs),
+		EstimatedMs: tracelab.Round2(q.P50Ms + queueWaitMs),
+		P50Ms:       tracelab.Round2(q.P50Ms + queueWaitMs),
+		P75Ms:       tracelab.Round2(q.P75Ms + queueWaitMs),
+		P90Ms:       tracelab.Round2(q.P90Ms + queueWaitMs),
 		BucketKey:   bucketKey,
 		SampleCount: q.Count,
 	}
@@ -357,7 +351,7 @@ func (p *TraceLabPredictor) PredictToolLatency(toolNames []string) ToolPredictio
 	)
 
 	for _, rawName := range toolNames {
-		norm := normalizeToolName(rawName)
+		norm := tracelab.NormalizeToolName(rawName)
 		if norm == "" {
 			continue
 		}
@@ -408,10 +402,10 @@ func (p *TraceLabPredictor) PredictToolLatency(toolNames []string) ToolPredictio
 	}
 	if validTools == 1 {
 		return ToolPrediction{
-			EstimatedMs:  round2(maxEst),
-			P50Ms:        round2(maxP50),
-			P75Ms:        round2(maxP75),
-			P90Ms:        round2(maxP90),
+			EstimatedMs:  tracelab.Round2(maxEst),
+			P50Ms:        tracelab.Round2(maxP50),
+			P75Ms:        tracelab.Round2(maxP75),
+			P90Ms:        tracelab.Round2(maxP90),
 			DominantTool: dominantTool,
 			SampleCount:  dominantCount,
 		}
@@ -431,10 +425,10 @@ func (p *TraceLabPredictor) PredictToolLatency(toolNames []string) ToolPredictio
 	}
 
 	return ToolPrediction{
-		EstimatedMs:  round2(combine(maxEst, sumEst)),
-		P50Ms:        round2(combine(maxP50, sumP50)),
-		P75Ms:        round2(combine(maxP75, sumP75)),
-		P90Ms:        round2(combine(maxP90, sumP90)),
+		EstimatedMs:  tracelab.Round2(combine(maxEst, sumEst)),
+		P50Ms:        tracelab.Round2(combine(maxP50, sumP50)),
+		P75Ms:        tracelab.Round2(combine(maxP75, sumP75)),
+		P90Ms:        tracelab.Round2(combine(maxP90, sumP90)),
 		DominantTool: dominantTool,
 		SampleCount:  dominantCount,
 	}
@@ -444,7 +438,7 @@ func (p *TraceLabPredictor) PredictToolLatency(toolNames []string) ToolPredictio
 // returning MAE/MedianAE/P90AE and binary decision precision/recall/F1 for both
 // actor suspension (T_llm > suspendThresholdMs) and KV offload
 // (T_tool > kvOffloadThresholdMs).
-func (p *TraceLabPredictor) EvaluateHoldout(testSessions []Session, suspendThresholdMs, kvOffloadThresholdMs float64) HoldoutReport {
+func (p *TraceLabPredictor) EvaluateHoldout(testSessions []tracelab.Session, suspendThresholdMs, kvOffloadThresholdMs float64) HoldoutReport {
 	report := HoldoutReport{
 		TrainSessions: p.fittedSessions,
 		TestSessions:  len(testSessions),
@@ -457,7 +451,7 @@ func (p *TraceLabPredictor) EvaluateHoldout(testSessions []Session, suspendThres
 
 	for _, sess := range testSessions {
 		for _, r := range sess.Rounds {
-			actualLLM := EstimateRoundLLMLatencyMs(r)
+			actualLLM := tracelab.EstimateRoundLLMLatencyMs(r)
 			predLLM := p.PredictLLMLatency(r.InputTokensTotal, r.PrefixTokens, r.NewlyAppendTokens, r.OutputTokens, 0)
 			llmAbsErrs = append(llmAbsErrs, math.Abs(predLLM.EstimatedMs-actualLLM))
 			updateConfusion(&report.LLMDecision, predLLM.EstimatedMs > suspendThresholdMs, actualLLM > suspendThresholdMs)
@@ -512,21 +506,6 @@ func (p *TraceLabPredictor) Stats() PredictorStats {
 	}
 }
 
-func computeQuantiles(vals []float64) QuantileStats {
-	if len(vals) == 0 {
-		return QuantileStats{}
-	}
-	sorted := make([]float64, len(vals))
-	copy(sorted, vals)
-	sort.Float64s(sorted)
-	return QuantileStats{
-		Count: len(sorted),
-		P50Ms: round2(percentileSorted(sorted, 0.50)),
-		P75Ms: round2(percentileSorted(sorted, 0.75)),
-		P90Ms: round2(percentileSorted(sorted, 0.90)),
-	}
-}
-
 func summarizeErrors(errs []float64) RegressionMetrics {
 	if len(errs) == 0 {
 		return RegressionMetrics{}
@@ -540,9 +519,9 @@ func summarizeErrors(errs []float64) RegressionMetrics {
 	}
 	return RegressionMetrics{
 		SampleCount: len(sorted),
-		MAE:         round2(sum / float64(len(sorted))),
-		MedianAE:    round2(percentileSorted(sorted, 0.50)),
-		P90AE:       round2(percentileSorted(sorted, 0.90)),
+		MAE:         tracelab.Round2(sum / float64(len(sorted))),
+		MedianAE:    tracelab.Round2(tracelab.PercentileSorted(sorted, 0.50)),
+		P90AE:       tracelab.Round2(tracelab.PercentileSorted(sorted, 0.90)),
 	}
 }
 
@@ -565,15 +544,15 @@ func finalizeConfusion(m *BinaryMetrics) {
 		return
 	}
 	if m.TP+m.FP > 0 {
-		m.Precision = round2(float64(m.TP) / float64(m.TP+m.FP))
+		m.Precision = tracelab.Round2(float64(m.TP) / float64(m.TP+m.FP))
 	}
 	if m.TP+m.FN > 0 {
-		m.Recall = round2(float64(m.TP) / float64(m.TP+m.FN))
+		m.Recall = tracelab.Round2(float64(m.TP) / float64(m.TP+m.FN))
 	}
 	if m.Precision+m.Recall > 0 {
-		m.F1 = round2(2 * m.Precision * m.Recall / (m.Precision + m.Recall))
+		m.F1 = tracelab.Round2(2 * m.Precision * m.Recall / (m.Precision + m.Recall))
 	}
-	m.Accuracy = round2(float64(m.TP+m.TN) / float64(total))
+	m.Accuracy = tracelab.Round2(float64(m.TP+m.TN) / float64(total))
 }
 
 func bucketInputTokens(tok int) int {

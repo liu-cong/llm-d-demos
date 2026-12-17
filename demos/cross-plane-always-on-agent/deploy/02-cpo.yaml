@@ -15,7 +15,7 @@
 #   - Admin & observability APIs (`:9090`) for Prometheus/Grafana and benchmark/admin tools:
 #     `GET/POST /v1alpha/config`, `GET /v1alpha/metrics`, `GET /v1alpha/events`.
 #
-# Aligned with `github.com/liu-cong/xplane/examples/in-actor-replay/xplane-topo1.yaml`.
+# Runs shared `xplane` CPO in Topology 1 in-actor replay mode.
 #
 # Expects:
 #   - ServiceAccount `cpo` granted `editor` on `${INTERACTIVE_ATESPACE}` in

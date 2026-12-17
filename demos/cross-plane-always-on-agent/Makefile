@@ -6,7 +6,6 @@
 
 SHELL := /bin/bash
 PYTHON ?= python3
-FRONTEND ?= librechat
 BASE_DIR ?= ../always-on-sandboxed-agent
 
 .PHONY: help verify deploy deploy-overlay teardown benchmark
@@ -23,10 +22,11 @@ help: ## Show available commands for this demo
 	@echo "  make verify          Run Go race tests, Python compile, manifest, JSON & SPDX checks"
 	@echo ""
 	@echo "Live Cluster Deployment & Capacity Benchmarks:"
-	@echo "  make deploy          Deploy Part 1 ($(BASE_DIR), FRONTEND=$(FRONTEND)) + Part 2 overlay"
+	@echo "  make deploy FRONTEND=adk-web|kagent|librechat  Deploy Part 1 ($(BASE_DIR)) + Part 2 overlay"
 	@echo "  make deploy-overlay  Deploy ONLY Part 2 overlay onto running Part 1 namespace"
 	@echo "  make benchmark       Run live fixed-capacity sweep (bench/run_live_gke_capacity_bench.py)"
 	@echo "  make teardown        Delete Part 2 cross-plane workloads from NAMESPACE"
+	@echo "                       (Full teardown: ./deploy/deploy.sh --with-base --frontend <fe> --teardown)"
 	@echo "=============================================================================="
 
 verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
@@ -42,11 +42,15 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  bench/test_ablation.py
 	@bash -n deploy/deploy.sh
 	@./deploy/deploy.sh --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) == 5, f"expected 5 cross-plane K8s objects, got {len(docs)}"'
+	@if FRONTEND= ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --with-base --dry-run >/dev/null 2>&1; then \
+	  echo "ERROR: expected deploy/deploy.sh --with-base --dry-run without --frontend to fail fast" >&2; \
+	  exit 1; \
+	fi
 	@if [ -x "$(BASE_DIR)/deploy/deploy.sh" ]; then \
-	  for fe in librechat adk-web kagent; do \
-	    ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$$fe" --with-base --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 8, f"expected >=8 stacked K8s objects, got {len(docs)}"'; \
+	  for fe in adk-web kagent librechat; do \
+	    ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$$fe" --with-base --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 11, f"expected >=11 stacked YAML docs, got {len(docs)}"'; \
 	  done; \
-	  echo "OK: verified stacked --with-base --dry-run across librechat, adk-web, and kagent."; \
+	  echo "OK: verified stacked --with-base --dry-run across adk-web, kagent, and librechat."; \
 	else \
 	  echo "INFO: Part 1 base not found at $(BASE_DIR); standalone Part 2 --dry-run validated (5 objects)."; \
 	fi
@@ -62,17 +66,20 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  print(f"OK: {len(files)} source files passed Go race tests, syntax, manifest, and SPDX Apache-2.0 checks.")'
 	@if $(PYTHON) -c "import aiohttp, httpx, pytest" >/dev/null 2>&1; then \
 	  $(PYTHON) -m pytest -q actor-shim/test_cpo_retry_hook.py; \
+	  if [ -n "$$DATASET_PATH" ] && [ -f "$$DATASET_PATH" ]; then \
+	    $(PYTHON) -m pytest -q bench/test_ablation.py; \
+	  fi; \
 	else \
 	  echo "INFO: aiohttp/httpx/pytest not installed in $(PYTHON); skipping Python async pytest suite (run with 'uv run --with aiohttp --with httpx --with pytest pytest actor-shim/test_cpo_retry_hook.py')."; \
 	fi
 
-deploy: ## Deploy Part 1 base + Part 2 cross-plane overlay (router-predictor-proxy + xplane CPO)
+deploy: ## Deploy Part 1 base (requires FRONTEND=adk-web|kagent|librechat) + Part 2 overlay
 	./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$(FRONTEND)"
 
 deploy-overlay: ## Deploy ONLY Part 2 cross-plane overlay onto a running Part 1 namespace
 	./deploy/deploy.sh --overlay-only
 
-teardown: ## Remove Part 2 cross-plane workloads from NAMESPACE
+teardown: ## Remove Part 2 cross-plane workloads from NAMESPACE (overlay only)
 	./deploy/deploy.sh --teardown
 
 benchmark: ## Run live fixed-capacity concurrent-session benchmark (requires live cluster)
