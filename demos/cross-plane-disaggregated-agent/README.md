@@ -2,7 +2,7 @@
 
 > **Status:** Experimental | **Capabilities:** `predicted-latency-routing`, `precise-prefix-cache-routing`, `tiered-prefix-cache`, `session-aware-routing`, `agentic-api`, `pod-snapshot` | **Modes:** Live Cluster (Reference Environment)
 
-Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite layered on top of **`demos/disaggregated-coding-agent/`** (Topology 2 Part 1). Using `xplane` in-band HTTP `202` headers and callbacks (`O1`-`O4`), it coordinates Agent Substrate gVisor sandboxes and `llm-d` (`vLLM` + `llm-d-async:v1.1.0`) to triple concurrent session density (**4 -> 12 sessions** on a fixed 4-slot gVisor pool), multiply user throughput by **4.91x to 5.15x**, and slash actor wake wait by **93%** at 1x-2x load. `O4` verifies the cross-plane KV offload/prefetch control path (**12/24/37** prefetches across `N=4/8/12`, **0** errors); at `N<=12` on `8x A100`, GPU HBM does not evict (`kv_offload_cpu_to_gpu_bytes == 0`), so real DRAM-reload gains require KV pressure exceeding GPU HBM.
+Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite layered on top of **`demos/disaggregated-coding-agent/`** (Topology 2 Part 1). Using `xplane` in-band HTTP `202` headers and callbacks (`O1`-`O4`), it coordinates Agent Substrate gVisor sandboxes and `llm-d` (`vLLM` via `llm-d-router`) to triple concurrent session density (**4 -> 12 sessions** on a fixed 4-slot gVisor pool), multiply user throughput by **4.91x to 5.15x**, and slash actor wake wait by **93%** at 1x-2x load. `O4` verifies the cross-plane KV offload/prefetch control path (**12/24/37** prefetches across `N=4/8/12`, **0** errors); at `N<=12` on `8x A100`, GPU HBM does not evict (`kv_offload_cpu_to_gpu_bytes == 0`), so real DRAM-reload gains require KV pressure exceeding GPU HBM.
 
 ![Live GKE Topology 2 Fixed-Capacity Sweep](docs/images/live_gke_topo2_capacity_sweep.png)
 
@@ -25,7 +25,7 @@ Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite lay
 
 | Field | Reference Environment |
 | :--- | :--- |
-| Platform | GKE 1.32+ with Agent Substrate (fixed 4-slot `ateworker-gvisor` pool), `llm-d-async:v1.1.0`, and `xplane` |
+| Platform | GKE 1.32+ with Agent Substrate (fixed 4-slot `ateworker-gvisor` pool), `llm-d-router`, and `xplane` |
 | Accelerators | 8x NVIDIA A100-SXM4-40GB GPUs (`2x TP=4` replicas) |
 | Serving Engine | `vLLM v0.31.0` (`OffloadingConnector`, Host-DRAM KV offload) |
 | Model | `Qwen/Qwen3-32B` |
@@ -36,9 +36,8 @@ Cross-plane optimization overlay and live GKE fixed-capacity benchmark suite lay
 
 1. Deploy the upstream `llm-d` `agent-substrate` [modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) and [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) recipes (`EPP_URL` defaults to `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80` in `deploy/deploy.sh`), plus Agent Substrate (`ate-api`, `atenet-router`, gVisor node pool).
 2. Deploy or have `demos/disaggregated-coding-agent/` available at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`), or pass `--skip-base` to overlay a running Part 1 deployment.
-3. Configure `PROJECT_ID`, `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (defaults to `topo2-agent`, matching Part 1):
+3. Configure `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (defaults to `topo2-agent`, matching Part 1):
    ```bash
-   export PROJECT_ID="your-gcp-project-id"
    export CLUSTER_NAME="your-gke-cluster"
    export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
    export NAMESPACE="topo2-agent"
@@ -92,9 +91,9 @@ Evaluated on a fixed 4-slot `topo2-gvisor-pool` (`peak_running_actors == 4` and 
 ## Architecture
 
 - `deploy/00-stateless-pool-and-bench-driver.yaml`: Adds `topo2-stateless-pool` (`exec-actor --mode=stateless` for `O3`) and `bench-driver` (in-cluster SPIFFE mTLS benchmark driver).
-- `deploy/01-xplane-o1-o4-overlay.yaml`: Introduces `xplane` (`ServiceAccount`, `Deployment` with `ateapi-http-bridge` sidecar + `xplane` on `:8080` data / `:9090` admin / `:8089` bridge, and `Service`) and updates `infer-gateway` and `tool-executor` with `O1`-`O4` flags, `--stateless-pool-url`, `--ate-bridge-url`, `--kv-offload-enabled=true`, TraceLab estimator ConfigMap mount, and `ConfigMap/xplane-o1-o4-arms`.
+- `deploy/01-xplane-o1-o4-overlay.yaml`: Introduces `xplane` (`ServiceAccount`, `Deployment` with `ateapi-http-bridge` sidecar + `xplane` on `:8080` data / `:9090` admin / `:8089` bridge, and `Service`) and updates `infer-gateway` (extending Part 1's `01-infer-gateway.yaml` with TraceLab dataset mount and `--kv-offload-enabled=true`) and `tool-executor` with `O1`-`O4` flags, `--stateless-pool-url`, `--ate-bridge-url`, TraceLab estimator ConfigMap mount, and `ConfigMap/xplane-o1-o4-arms`.
 - `deploy/deploy.sh`: Deploys Part 1 base (unless `--skip-base`), applies Part 2 manifests, binds `xplane` in the Agent Substrate `access-policy`, and switches Part 1's `topo2-chat-gateway` (`INFER_URL`, `TOOL_URL`) and `topo2-adk-web` (`TOOL_EXECUTOR_URL`) to route through `http://xplane.${NAMESPACE}.svc.cluster.local:8080`.
-- `bench/run_live_gke_topo2_bench.py`: Live `llm-d-async:v1.1.0` Cloud Pub/Sub E2E verification (`6/6`, p50 `2,819.47 ms`, `63.83 req/min`) plus 12-cell concurrency sweep.
+- `bench/run_live_gke_topo2_bench.py`: In-cluster 12-cell fixed-capacity concurrency sweep (recording results in `bench/results/live_gke_topo2_results.json`, including historical baseline verification telemetry).
 - `bench/generate_charts.py` & `bench/results/`: Chart generator and measured JSON/PNG artifacts.
 
 ## Cleanup

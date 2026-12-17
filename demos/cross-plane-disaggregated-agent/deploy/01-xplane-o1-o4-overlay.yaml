@@ -114,15 +114,11 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --addr=:8080
-            - --pubsub-project=${PROJECT_ID}
-            - --req-topic=${REQ_TOPIC}
-            - --res-sub=${RES_SUB}
             - --direct-stream-url=${EPP_URL}
             - --default-model=${MODEL_NAME}
             - --dataset-path=/etc/tracelab/replay_sessions.jsonl.gz
             - --kv-offload-enabled=true
             - --request-timeout=180s
-            - --pubsub-pullers=2
           ports:
             - name: http
               containerPort: 8080

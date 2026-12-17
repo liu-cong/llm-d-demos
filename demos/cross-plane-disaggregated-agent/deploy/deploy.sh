@@ -21,7 +21,6 @@ DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BASE_DIR="${BASE_DIR:-${DEMO_DIR}/../disaggregated-coding-agent}"
 
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
-PROJECT_ID="${PROJECT_ID:-your-gcp-project-id}"
 NAMESPACE="${NAMESPACE:-topo2-agent}"
 ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 ATESPACE="${ATESPACE:-topo2-agent}"
@@ -32,10 +31,6 @@ FRONTEND="${FRONTEND:-librechat}"
 EPP_URL="${EPP_URL:-http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80}"
 ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
-REQ_TOPIC="${REQ_TOPIC:-topo2-llm-requests}"
-REQ_SUB="${REQ_SUB:-topo2-llm-requests-sub}"
-RES_TOPIC="${RES_TOPIC:-topo2-llm-results}"
-RES_SUB="${RES_SUB:-topo2-llm-results-sub}"
 
 IMAGE_REGISTRY="${IMAGE_REGISTRY:-${IMAGE_REPO:-your-registry.example.com/your-project/llmd-demos}}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
@@ -77,7 +72,7 @@ while [[ $# -gt 0 ]]; do
       TEARDOWN_BASE="true"
       shift
       ;;
-    --skip-build|--skip-pubsub)
+    --skip-build)
       BASE_FLAGS+=("$1")
       shift
       ;;
@@ -104,12 +99,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-export PROJECT_ID NAMESPACE ADK_NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
+export NAMESPACE ADK_NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
 export EPP_URL ATE_API_ENDPOINT ATENET_ADDR
-export REQ_TOPIC REQ_SUB RES_TOPIC RES_SUB
 export EXEC_ACTOR_IMAGE TOOL_EXECUTOR_IMAGE INFER_GATEWAY_IMAGE XPLANE_IMAGE ATEAPI_BRIDGE_IMAGE BENCH_DRIVER_IMAGE
 
-VARS='${PROJECT_ID} ${NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${REQ_TOPIC} ${REQ_SUB} ${RES_TOPIC} ${RES_SUB} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_BRIDGE_IMAGE} ${BENCH_DRIVER_IMAGE}'
+VARS='${NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_BRIDGE_IMAGE} ${BENCH_DRIVER_IMAGE}'
 
 render_file() {
   local src="$1"
