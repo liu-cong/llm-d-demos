@@ -11,7 +11,7 @@
 # `deploy/deploy.sh --frontend <adk-web|kagent|librechat>`.
 #
 # Expects in the target namespace (`llm-d-agent-substrate` by default):
-#   - Secret `hermes-api-key` (`HERMES_API_KEY`)
+#   - Secret `hermes-api-key` (`HERMES_API_KEY`) (required only for Hermes templates)
 #   - ConfigMap `interactive-egress-policy` (`egress-policy.yaml`)
 #   - Namespace label `ate.dev/api-access=true`
 #   - Agent Substrate access policy granting `editor` on `${INTERACTIVE_ATESPACE}`
@@ -160,6 +160,8 @@ spec:
           secret:
             secretName: hermes-api-key
             defaultMode: 0440
+            # Optional so non-Hermes templates (e.g., opencode) schedule without hermes-api-key.
+            optional: true
         - name: egress-policy
           configMap:
             name: interactive-egress-policy

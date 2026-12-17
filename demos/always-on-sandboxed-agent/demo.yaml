@@ -23,9 +23,10 @@ modes:
   live:
     supported: true
     reference_environment:
-      platform: "GKE 1.32+ with Agent Substrate (ate-api, atenet-router, atenet-egress, gVisor runsc)"
+      platform: "GKE 1.37+ with Agent Substrate (ate-api, atenet-router, atenet-egress, gVisor runsc)"
       accelerators:
-        - "NVIDIA A100-SXM4-40GB GPUs"
+        - "NVIDIA H100 / A100-80GB GPUs"
+        - "TPU v7x (optional GKE overlay)"
       engines:
         - "vLLM"
       model: "Qwen/Qwen3-32B"

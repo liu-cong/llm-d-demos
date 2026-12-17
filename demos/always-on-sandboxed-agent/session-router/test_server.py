@@ -540,3 +540,124 @@ def test_router_config_from_env_defaults() -> None:
     assert local_cfg.atespace == "local-demo"
     assert local_cfg.actor_template == "hermes"
     assert local_cfg.local_demo_mode is True
+
+
+def test_optional_hermes_api_key_by_template(tmp_path: pathlib.Path) -> None:
+    captured: list[dict[str, Any]] = []
+
+    async def mock_actor(req: web.Request) -> web.Response:
+        captured.append({"headers": dict(req.headers)})
+        return web.json_response(
+            {
+                "id": "chatcmpl-opencode",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": "Qwen/Qwen3-32B",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            }
+        )
+
+    async def _run() -> None:
+        actor_app = web.Application()
+        actor_app.router.add_post("/v1/chat/completions", mock_actor)
+        async with TestServer(actor_app) as actor_srv:
+            cfg = sr.RouterConfig(
+                atenet_addr=str(actor_srv.make_url("")).rstrip("/"),
+                actor_template="hermes",
+                hermes_key_file=str(tmp_path / "missing-hermes-key"),
+                hermes_api_key="",
+                egress_policy_path="",
+                local_demo_mode=False,
+            )
+            ctrl = FakeSubstrateController(cfg, templates=["hermes", "hermes-interactive", "opencode"])
+            app = sr.create_app(cfg, controller=ctrl, start_background_tasks=False)
+            async with TestClient(TestServer(app)) as client:
+                r_ok = await client.post(
+                    "/v1/chat/completions",
+                    headers={"X-Session-Id": "sess-opencode-1"},
+                    json={
+                        "model": "opencode",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": False,
+                    },
+                )
+                assert r_ok.status == 200
+                assert len(captured) == 1
+                assert "Authorization" not in captured[0]["headers"]
+                assert len(ctrl.created) == 1
+                assert ctrl.created[0][1] == "opencode"
+
+                for hermes_tpl in ("hermes", "hermes-interactive"):
+                    r_err = await client.post(
+                        "/v1/chat/completions",
+                        headers={"X-Session-Id": f"sess-{hermes_tpl}-1"},
+                        json={
+                            "model": hermes_tpl,
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "stream": False,
+                        },
+                    )
+                    assert r_err.status == 500
+                    err_body = await r_err.json()
+                    assert "HERMES_API_KEY" in err_body["error"]["message"]
+
+                # Failing Hermes key checks must not create actors or hit upstream.
+                assert len(captured) == 1
+                assert len(ctrl.created) == 1
+
+    asyncio.run(_run())
+
+
+def test_missing_session_id_isolates_identical_prompts() -> None:
+    captured: list[dict[str, Any]] = []
+
+    async def mock_actor(req: web.Request) -> web.Response:
+        captured.append({"headers": dict(req.headers)})
+        return web.json_response(
+            {
+                "id": "chatcmpl-iso",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": "Qwen/Qwen3-32B",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            }
+        )
+
+    async def _run() -> None:
+        actor_app = web.Application()
+        actor_app.router.add_post("/v1/chat/completions", mock_actor)
+        async with TestServer(actor_app) as actor_srv:
+            cfg = sr.RouterConfig(
+                atenet_addr=str(actor_srv.make_url("")).rstrip("/"),
+                actor_template="opencode",
+                egress_policy_path="",
+                local_demo_mode=False,
+            )
+            ctrl = FakeSubstrateController(cfg, templates=["opencode"])
+            app = sr.create_app(cfg, controller=ctrl, start_background_tasks=False)
+            payload = {
+                "model": "opencode",
+                "messages": [{"role": "user", "content": "identical first prompt"}],
+                "stream": False,
+            }
+            async with TestClient(TestServer(app)) as client:
+                r1 = await client.post("/v1/chat/completions", json=payload)
+                r2 = await client.post("/v1/chat/completions", json=payload)
+                assert r1.status == 200
+                assert r2.status == 200
+
+                assert len(captured) == 2
+                sid1 = captured[0]["headers"]["X-Session-Id"]
+                sid2 = captured[1]["headers"]["X-Session-Id"]
+                assert sid1.startswith("sess-")
+                assert sid2.startswith("sess-")
+                assert sid1 != sid2
+
+                target1 = captured[0]["headers"]["ate-target-actor"]
+                target2 = captured[1]["headers"]["ate-target-actor"]
+                assert target1 != target2
+
+                assert len(ctrl.created) == 2
+                assert ctrl.created[0][0] != ctrl.created[1][0]
+
+    asyncio.run(_run())

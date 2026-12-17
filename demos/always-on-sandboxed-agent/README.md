@@ -48,7 +48,7 @@ The live manifests deploy the shared **`session-router`** (`deploy/session-route
 
 | Field | Reference Environment |
 | :--- | :--- |
-| Platform | GKE 1.32+ with Agent Substrate (`ate-api`, `atenet-router`, `atenet-egress`, gVisor `runsc`) |
+| Platform | GKE 1.37+ with Agent Substrate (`ate-api`, `atenet-router`, `atenet-egress`, gVisor `runsc`) |
 | Accelerators | NVIDIA H100 / A100-80GB GPUs (`2x TP=2` upstream default; optional TPU v7x GKE overlay) |
 | Serving Engine | `vLLM` (`OffloadingConnector` Host-DRAM KV offload) behind `llm-d` EPP (`agent-substrate-epp`) |
 | Model | `Qwen/Qwen3-32B` |

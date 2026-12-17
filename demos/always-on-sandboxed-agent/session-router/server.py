@@ -16,6 +16,7 @@ import re
 import ssl
 import time
 from typing import Any, AsyncIterator
+import uuid
 
 import aiohttp
 from aiohttp import web
@@ -109,7 +110,7 @@ class RouterConfig:
         raw = self.atenet_addr.strip().rstrip("/")
         return raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
 
-    def resolve_hermes_api_key(self) -> str:
+    def resolve_hermes_api_key(self, actor_template: str | None = None) -> str | None:
         if self.hermes_api_key.strip():
             return self.hermes_api_key.strip()
         p = pathlib.Path(self.hermes_key_file)
@@ -117,7 +118,10 @@ class RouterConfig:
             return key
         if self.local_demo_mode:
             return "local-demo-key"
-        raise RuntimeError("HERMES_API_KEY is not configured")
+        tpl = actor_template.strip() if actor_template and actor_template.strip() else self.actor_template
+        if tpl == "hermes" or tpl.startswith("hermes-"):
+            raise RuntimeError("HERMES_API_KEY is not configured")
+        return None
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "RouterConfig":
@@ -405,8 +409,9 @@ class SessionRouter:
                 if not _HEADER_TOKEN_RE.fullmatch(tok):
                     raise RouterValidationError("Invalid session identifier")
                 return tok
-        seed = json.dumps(payload.get("messages", [])[:1], sort_keys=True, separators=(",", ":"))
-        return f"sess-{hashlib.sha256(seed.encode()).hexdigest()[:12]}"
+        # Generate a fresh per-request session ID rather than hashing messages[:1]
+        # so distinct callers sending identical first messages never share a sandbox.
+        return f"sess-{uuid.uuid4().hex[:12]}"
 
     async def handle_root(self, _req: web.Request) -> web.Response:
         return web.json_response({
@@ -469,7 +474,8 @@ class SessionRouter:
         if not _HEADER_TOKEN_RE.fullmatch(objective):
             return _err("Invalid x-llm-d-inference-objective", 400)
         try:
-            api_key, ssl_param = self.config.resolve_hermes_api_key(), self._get_ssl_param(self.config.router_base_url)
+            api_key = self.config.resolve_hermes_api_key(chosen)
+            ssl_param = self._get_ssl_param(self.config.router_base_url)
         except RuntimeError as exc:
             return _err(str(exc), 500)
 
@@ -478,11 +484,12 @@ class SessionRouter:
         req_body = {"model": self.config.model_name, "messages": messages, "stream": wants_stream}
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
             "ate-target-actor": f"{self.config.atespace}/{actor_name}",
             self.config.session_id_header: session_id,
             "x-llm-d-inference-objective": objective,
         }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         url = f"{self.config.router_base_url}/v1/chat/completions"
         entry = self.actors.setdefault(actor_name, ActorEntry(actor_name, session_id, chosen, self.clock()))
         try:
