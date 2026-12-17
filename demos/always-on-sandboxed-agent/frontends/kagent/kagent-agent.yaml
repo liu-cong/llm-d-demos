@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: Apache-2.0
+# kagent BYO Agent CR referencing ConfigMap/session-router-a2a-bridge
+# (rendered from frontends/kagent/a2a_bridge.py by deploy/deploy.sh).
+apiVersion: kagent.dev/v1alpha2
+kind: Agent
+metadata:
+  name: always-on-agent
+  namespace: ${KAGENT_NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: always-on-sandboxed-agent
+    llm-d.ai/guide: ${GUIDE_NAME}
+spec:
+  description: "Always-On coding agent in persistent gVisor sandboxes via session-router and llm-d"
+  type: BYO
+  byo:
+    deployment:
+      image: "${SESSION_ROUTER_IMAGE}"
+      cmd: "python3"
+      args:
+        - "/app/a2a_bridge.py"
+      env:
+        - name: PORT
+          value: "8080"
+        - name: SESSION_ROUTER_URL
+          value: "http://session-router.${NAMESPACE}.svc.cluster.local:8090/v1"
+        - name: KAGENT_API_URL
+          value: "http://kagent-controller.${KAGENT_NAMESPACE}.svc.cluster.local:8083"
+        - name: AGENT_NAME
+          value: "always-on-agent"
+        - name: AGENT_URL
+          value: "http://always-on-agent.${KAGENT_NAMESPACE}.svc.cluster.local:8080"
+        - name: MODEL_NAME
+          value: "${ACTOR_TEMPLATE}"
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 250m
+          memory: 256Mi
+      volumes:
+        - name: bridge-code
+          configMap:
+            name: session-router-a2a-bridge
+      volumeMounts:
+        - name: bridge-code
+          mountPath: /app
+          readOnly: true
