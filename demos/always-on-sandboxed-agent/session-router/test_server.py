@@ -487,8 +487,9 @@ def test_substrate_controller_uses_token_file_and_validates_args(
     ctrl = sr.SubstrateController(cfg)
 
     async def _run() -> None:
-        await ctrl.create_actor("agent-01234567", actor_template="hermes-interactive")
-        await ctrl.apply_egress_policy("agent-01234567", str(policy_file))
+        valid_actor = "agent-0123456789abcdef0123456789abcdef"
+        await ctrl.create_actor(valid_actor, actor_template="hermes-interactive")
+        await ctrl.apply_egress_policy(valid_actor, str(policy_file))
 
         assert len(captured_argvs) == 2
         for argv in captured_argvs:
@@ -500,8 +501,30 @@ def test_substrate_controller_uses_token_file_and_validates_args(
             assert argv[ep_idx + 1] == "https://api.ate-system.svc:443"
 
         with pytest.raises(sr.RouterValidationError):
-            await ctrl.create_actor("agent-01234567", actor_template="--bad-template")
+            await ctrl.create_actor(valid_actor, actor_template="--bad-template")
+        with pytest.raises(sr.RouterValidationError):
+            await ctrl.create_actor("agent-01234567", actor_template="hermes-interactive")
+        with pytest.raises(sr.RouterValidationError):
+            await ctrl.suspend_actor("agent-01234567")
         with pytest.raises(sr.RouterValidationError):
             await ctrl.apply_egress_policy("../escape", str(policy_file))
 
     asyncio.run(_run())
+
+
+def test_derive_actor_name_128_bit_and_dns_1123() -> None:
+    actor = sr.derive_actor_name("sess-alpha", "hermes-interactive")
+    assert actor.startswith("agent-")
+    assert len(actor) == 38  # "agent-" (6) + 32 hex chars (128 bits)
+    assert len(actor) <= 63
+    assert sr._ACTOR_NAME_RE.fullmatch(actor) is not None
+    assert sr._K8S_NAME_RE.fullmatch(actor) is not None
+    assert actor == sr.derive_actor_name("sess-alpha", "hermes-interactive")
+
+    long_actor = sr.derive_actor_name("s" * 128, "template-" + "x" * 54)
+    assert len(long_actor) == 38
+    assert len(long_actor) <= 63
+    assert sr._ACTOR_NAME_RE.fullmatch(long_actor) is not None
+    assert sr._K8S_NAME_RE.fullmatch(long_actor) is not None
+
+    assert sr.derive_actor_name("ab", "c") != sr.derive_actor_name("a", "bc")

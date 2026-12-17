@@ -23,7 +23,7 @@ from aiohttp import web
 LOGGER = logging.getLogger("session-router")
 _K8S_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 _HEADER_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-_ACTOR_NAME_RE = re.compile(r"^agent-[0-9a-f]{8}$")
+_ACTOR_NAME_RE = re.compile(r"^agent-[0-9a-f]{32}$")
 _MAX_SSE_BUF_BYTES = 1024 * 1024
 
 
@@ -158,7 +158,7 @@ class RouterConfig:
 
 
 def derive_actor_name(session_id: str, actor_template: str) -> str:
-    return f"agent-{hashlib.sha256(f'{session_id}\0{actor_template}'.encode()).hexdigest()[:8]}"
+    return f"agent-{hashlib.sha256(f'{session_id}\0{actor_template}'.encode()).hexdigest()[:32]}"
 
 
 def parse_actor_template_names(raw_json: str) -> list[str]:
