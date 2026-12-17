@@ -181,8 +181,7 @@ def run_e2e(args: argparse.Namespace) -> None:
         _, _, tool_before = http_json("GET", f"{args.tool_executor_url}/v1/metrics")
     print("[1/5] Live Plane Config:")
     print(
-        f"      infer-gateway: pubsub={infer_cfg.get('pubsub_enabled')} | "
-        f"stream={infer_cfg.get('stream_enabled')} | "
+        f"      infer-gateway: stream={infer_cfg.get('stream_enabled')} | "
         f"kv_offload={infer_cfg.get('kv_offload_enabled')}"
     )
     print()
@@ -414,17 +413,11 @@ def run_e2e(args: argparse.Namespace) -> None:
     if args.tool_executor_url:
         _, _, tool_after = http_json("GET", f"{args.tool_executor_url}/v1/metrics")
 
-    infer_req_delta = (
-        int(infer_after.get("stream_requests", 0))
-        + int(infer_after.get("pubsub_published", 0))
-        - int(infer_before.get("stream_requests", 0))
-        - int(infer_before.get("pubsub_published", 0))
+    infer_req_delta = int(infer_after.get("stream_requests", 0)) - int(
+        infer_before.get("stream_requests", 0)
     )
-    infer_err_delta = (
-        int(infer_after.get("stream_errors", 0))
-        + int(infer_after.get("pubsub_publish_errors", 0))
-        - int(infer_before.get("stream_errors", 0))
-        - int(infer_before.get("pubsub_publish_errors", 0))
+    infer_err_delta = int(infer_after.get("stream_errors", 0)) - int(
+        infer_before.get("stream_errors", 0)
     )
     gw_tool_delta = int(gw_after.get("tool_calls_total", 0)) - int(gw_before.get("tool_calls_total", 0))
     gw_err_delta = int(gw_after.get("errors_total", 0)) - int(gw_before.get("errors_total", 0))

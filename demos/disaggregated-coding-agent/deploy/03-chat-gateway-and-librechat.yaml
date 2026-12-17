@@ -188,7 +188,7 @@ data:
           apiKey: "topo2-gateway-internal"
           baseURL: "http://topo2-chat-gateway.${NAMESPACE}.svc:8080/v1"
           models:
-            default: ["topo2-qwen3-32b-gvisor", "topo2-qwen3-32b-async"]
+            default: ["topo2-qwen3-32b-gvisor"]
             fetch: true
           titleConvo: false
           summarize: false

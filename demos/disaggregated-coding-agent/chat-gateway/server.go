@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,7 +26,6 @@ import (
 
 const (
 	modelGVisor = "topo2-qwen3-32b-gvisor"
-	modelAsync  = "topo2-qwen3-32b-async"
 
 	defaultMaxBodyBytes = 4 << 20
 	defaultMaxTurns     = 6
@@ -317,12 +315,6 @@ func (s *Server) handleModels(w http.ResponseWriter) {
 		"data": []map[string]any{
 			{
 				"id":       modelGVisor,
-				"object":   "model",
-				"created":  now,
-				"owned_by": "topo2-agent",
-			},
-			{
-				"id":       modelAsync,
 				"object":   "model",
 				"created":  now,
 				"owned_by": "topo2-agent",
@@ -741,9 +733,6 @@ func (s *Server) runAgentLoop(
 	}
 
 	dispatchMode := "direct-stream"
-	if strings.EqualFold(strings.TrimSpace(modelID), modelAsync) {
-		dispatchMode = "pubsub"
-	}
 
 	messages := normalizeMessages(inputMessages)
 	tempVal := 0.1
@@ -1082,26 +1071,8 @@ func (s *Server) postJSON(ctx context.Context, target string, payload any, heade
 	return resp.StatusCode, raw, nil
 }
 
-// decodeInferEnvelope decodes either a GCP PubSubPushEnvelope wrapping an
-// llm-d-async ResultMessage or a direct ResultMessage payload.
+// decodeInferEnvelope decodes an infer-gateway ResultMessage callback payload.
 func decodeInferEnvelope(raw []byte) (decodedInferResult, error) {
-	var outer struct {
-		Message *struct {
-			Data string `json:"data"`
-		} `json:"message"`
-	}
-	if err := json.Unmarshal(raw, &outer); err != nil {
-		return decodedInferResult{}, fmt.Errorf("decode callback JSON: %w", err)
-	}
-	inner := raw
-	if outer.Message != nil && strings.TrimSpace(outer.Message.Data) != "" {
-		b, err := base64.StdEncoding.DecodeString(outer.Message.Data)
-		if err != nil {
-			return decodedInferResult{}, fmt.Errorf("decode base64 pubsub envelope: %w", err)
-		}
-		inner = b
-	}
-
 	var msg struct {
 		ID           string          `json:"id"`
 		RequestID    string          `json:"request_id"`
@@ -1110,7 +1081,7 @@ func decodeInferEnvelope(raw []byte) (decodedInferResult, error) {
 		ErrorMessage string          `json:"error_message"`
 		Payload      json.RawMessage `json:"payload"`
 	}
-	if err := json.Unmarshal(inner, &msg); err != nil {
+	if err := json.Unmarshal(raw, &msg); err != nil {
 		return decodedInferResult{}, fmt.Errorf("decode result message: %w", err)
 	}
 

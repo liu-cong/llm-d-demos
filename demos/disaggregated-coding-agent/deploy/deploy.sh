@@ -8,15 +8,12 @@
 #   --dry-run                             Render manifests offline and verify vars
 #   --teardown                            Delete deployed workloads
 #   --skip-build                          Skip container image build/push
-#   --skip-pubsub                         Skip GCP Pub/Sub & IAM provisioning
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
-PROJECT_ID="${PROJECT_ID:-your-gcp-project-id}"
-CLUSTER_NAME="${CLUSTER_NAME:-your-gke-cluster}"
 NAMESPACE="${NAMESPACE:-topo2-agent}"
 ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
@@ -29,13 +26,6 @@ FRONTEND="${FRONTEND:-librechat}"
 EPP_URL="${EPP_URL:-http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80}"
 ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
-
-REQ_TOPIC="${REQ_TOPIC:-topo2-llm-requests}"
-REQ_SUB="${REQ_SUB:-topo2-llm-requests-sub}"
-RES_TOPIC="${RES_TOPIC:-topo2-llm-results}"
-RES_SUB="${RES_SUB:-topo2-llm-results-sub}"
-PUBSUB_SA_NAME="${PUBSUB_SA_NAME:-llm-d-topo2-pubsub}"
-PUBSUB_GSA_EMAIL="${PUBSUB_GSA_EMAIL:-${PUBSUB_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com}"
 
 IMAGE_REGISTRY="${IMAGE_REGISTRY:-${IMAGE_REPO:-your-registry.example.com/your-project/llmd-demos}}"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
@@ -55,7 +45,6 @@ KUBECTL_ATE="${KUBECTL_ATE:-$(command -v kubectl-ate || echo "kubectl-ate")}"
 
 MODE="apply"
 SKIP_BUILD="false"
-SKIP_PUBSUB="false"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)
@@ -70,10 +59,6 @@ while [[ $# -gt 0 ]]; do
       SKIP_BUILD="true"
       shift
       ;;
-    --skip-pubsub)
-      SKIP_PUBSUB="true"
-      shift
-      ;;
     --frontend)
       if [[ $# -lt 2 ]]; then
         echo "ERROR: --frontend requires a value (librechat|adk-web|kagent)" >&2
@@ -83,7 +68,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     *)
-      echo "ERROR: unknown argument '$1' (supported: --frontend librechat|adk-web|kagent, --dry-run, --teardown, --skip-build, --skip-pubsub)" >&2
+      echo "ERROR: unknown argument '$1' (supported: --frontend librechat|adk-web|kagent, --dry-run, --teardown, --skip-build)" >&2
       exit 1
       ;;
   esac
@@ -97,14 +82,13 @@ case "${FRONTEND}" in
     ;;
 esac
 
-export PROJECT_ID CLUSTER_NAME NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
+export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
 export EPP_URL ATE_API_ENDPOINT ATENET_ADDR
-export REQ_TOPIC REQ_SUB RES_TOPIC RES_SUB PUBSUB_SA_NAME PUBSUB_GSA_EMAIL
 export EXEC_ACTOR_IMAGE TOOL_EXECUTOR_IMAGE INFER_GATEWAY_IMAGE CHAT_GATEWAY_IMAGE ADK_WEB_IMAGE
 export ATEWORKER_GVISOR_IMAGE
 export LIBRECHAT_IMAGE MONGODB_IMAGE LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 
-VARS='${PROJECT_ID} ${CLUSTER_NAME} ${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${REQ_TOPIC} ${REQ_SUB} ${RES_TOPIC} ${RES_SUB} ${PUBSUB_SA_NAME} ${PUBSUB_GSA_EMAIL} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${CHAT_GATEWAY_IMAGE} ${ADK_WEB_IMAGE} ${ATEWORKER_GVISOR_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
+VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${CHAT_GATEWAY_IMAGE} ${ADK_WEB_IMAGE} ${ATEWORKER_GVISOR_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
 
 render_file() {
   local src="$1"
@@ -128,7 +112,7 @@ print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group
 
 BASE_MANIFESTS=(
   "${SCRIPT_DIR}/00-namespace-and-pool.yaml"
-  "${SCRIPT_DIR}/01-llmd-async-and-gateway.yaml"
+  "${SCRIPT_DIR}/01-infer-gateway.yaml"
   "${SCRIPT_DIR}/02-tool-executor.yaml"
 )
 
@@ -195,13 +179,8 @@ if [[ "${MODE}" == "teardown" ]]; then
   exit 0
 fi
 
-if [[ "${PROJECT_ID}" == "your-gcp-project-id" ]]; then
-  echo "ERROR: set PROJECT_ID to your GCP project ID before deploying live" >&2
-  exit 1
-fi
-
 if [[ "${SKIP_BUILD}" != "true" ]]; then
-  echo "==> [1/5] Building and pushing Topology 2 images to ${IMAGE_REGISTRY} (tag=${IMAGE_TAG})"
+  echo "==> [1/4] Building and pushing Topology 2 images to ${IMAGE_REGISTRY} (tag=${IMAGE_TAG})"
   if ! command -v docker >/dev/null 2>&1; then
     echo "ERROR: docker not found in PATH (pass --skip-build if images already exist)" >&2
     exit 1
@@ -222,24 +201,13 @@ if [[ "${SKIP_BUILD}" != "true" ]]; then
     fi
   )
 else
-  echo "==> [1/5] Skipping Docker build/push (--skip-build)"
+  echo "==> [1/4] Skipping Docker build/push (--skip-build)"
 fi
 
-if [[ "${SKIP_PUBSUB}" != "true" ]]; then
-  echo "==> [2/5] Setting up GCP Cloud Pub/Sub & Workload Identity IAM"
-  PROJECT_ID="${PROJECT_ID}" NAMESPACE="${NAMESPACE}" \
-    REQ_TOPIC="${REQ_TOPIC}" REQ_SUB="${REQ_SUB}" \
-    RES_TOPIC="${RES_TOPIC}" RES_SUB="${RES_SUB}" \
-    PUBSUB_SA_NAME="${PUBSUB_SA_NAME}" PUBSUB_GSA_EMAIL="${PUBSUB_GSA_EMAIL}" \
-    bash "${SCRIPT_DIR}/setup-pubsub.sh"
-else
-  echo "==> [2/5] Skipping Pub/Sub setup (--skip-pubsub)"
-fi
-
-echo "==> [3/5] Applying namespace, ServiceAccounts, and fixed-capacity WorkerPool"
+echo "==> [2/4] Applying namespace, ServiceAccounts, and fixed-capacity WorkerPool"
 render_file "${SCRIPT_DIR}/00-namespace-and-pool.yaml" | "${KCTL[@]}" apply -f -
 
-echo "==> [4/5] Registering Agent Substrate atespace '${ATESPACE}', AccessPolicy, SPIFFE allowlist, and ActorTemplate '${ACTOR_TEMPLATE}'"
+echo "==> [3/4] Registering Agent Substrate atespace '${ATESPACE}', AccessPolicy, SPIFFE allowlist, and ActorTemplate '${ACTOR_TEMPLATE}'"
 python3 - "${KUBE_CONTEXT}" "${NAMESPACE}" <<'PY'
 import json, subprocess, sys
 
@@ -331,8 +299,8 @@ else
   "${KATE[@]}" create actor-template -a "${ATESPACE}" -f "${TMP_DIR}/actor-template.json"
 fi
 
-echo "==> [5/5] Deploying inference plane, tool-executor, and frontend (${FRONTEND})"
-render_file "${SCRIPT_DIR}/01-llmd-async-and-gateway.yaml" | "${KCTL[@]}" apply -f -
+echo "==> [4/4] Deploying inference plane, tool-executor, and frontend (${FRONTEND})"
+render_file "${SCRIPT_DIR}/01-infer-gateway.yaml" | "${KCTL[@]}" apply -f -
 render_file "${SCRIPT_DIR}/02-tool-executor.yaml" | "${KCTL[@]}" apply -f -
 
 case "${FRONTEND}" in

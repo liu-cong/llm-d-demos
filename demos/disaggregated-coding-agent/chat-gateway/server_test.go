@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -119,12 +118,7 @@ func newTestStack(t *testing.T, failInfer bool) (*httptest.Server, *fakeActorEns
 				"status_code": 200,
 				"payload":     string(innerPayload),
 			})
-			envelope, _ := json.Marshal(map[string]any{
-				"message": map[string]any{
-					"data": base64.StdEncoding.EncodeToString(resultMsg),
-				},
-			})
-			resp, err := http.Post(req.CallbackURL, "application/json", bytes.NewReader(envelope))
+			resp, err := http.Post(req.CallbackURL, "application/json", bytes.NewReader(resultMsg))
 			if err == nil {
 				_ = resp.Body.Close()
 			}
@@ -213,7 +207,7 @@ func TestModelsAndChatCompletionsSyncAndStream(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&modelsResp); err != nil {
 		t.Fatalf("decode models: %v", err)
 	}
-	if len(modelsResp.Data) != 2 || modelsResp.Data[0].ID != modelGVisor || modelsResp.Data[1].ID != modelAsync {
+	if len(modelsResp.Data) != 1 || modelsResp.Data[0].ID != modelGVisor {
 		t.Fatalf("unexpected models: %+v", modelsResp.Data)
 	}
 
@@ -262,8 +256,8 @@ func TestModelsAndChatCompletionsSyncAndStream(t *testing.T) {
 		t.Fatalf("expected dispatch_mode=direct-stream, got %v", v)
 	}
 
-	// 3. Streaming POST /v1/chat/completions with same session ID & async model
-	streamPayload := `{"model":"topo2-qwen3-32b-async","stream":true,"messages":[{"role":"user","content":"Run again"}]}`
+	// 3. Streaming POST /v1/chat/completions with same session ID & direct-stream
+	streamPayload := `{"model":"topo2-qwen3-32b-gvisor","stream":true,"messages":[{"role":"user","content":"Run again"}]}`
 	sReq, _ := http.NewRequest(http.MethodPost, gw.URL+"/v1/chat/completions", strings.NewReader(streamPayload))
 	sReq.Header.Set("Content-Type", "application/json")
 	sReq.Header.Set("X-Session-Id", "conv-abc-123")
@@ -281,8 +275,8 @@ func TestModelsAndChatCompletionsSyncAndStream(t *testing.T) {
 	if ensurer.count() != 1 {
 		t.Fatalf("expected actor cache hit (count=1), got %d", ensurer.count())
 	}
-	if v, _ := seen.Load("dispatch_mode"); v != "pubsub" {
-		t.Fatalf("expected dispatch_mode=pubsub for async model, got %v", v)
+	if v, _ := seen.Load("dispatch_mode"); v != "direct-stream" {
+		t.Fatalf("expected dispatch_mode=direct-stream, got %v", v)
 	}
 }
 

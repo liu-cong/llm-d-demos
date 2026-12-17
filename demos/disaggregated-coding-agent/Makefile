@@ -18,7 +18,7 @@ help: ## Show available commands for this demo
 	@echo "Verification:"
 	@echo "  make verify     Run Go race tests, Python compile/unittest, dry-run & SPDX checks"
 	@echo ""
-	@echo "Live Cluster Deployment (Kubernetes + Agent Substrate + llm-d-async):"
+	@echo "Live Cluster Deployment (Kubernetes + Agent Substrate + llm-d):"
 	@echo "  make deploy     Deploy stack (FRONTEND=librechat|adk-web|kagent)"
 	@echo "  make teardown   Delete deployed workloads (FRONTEND=librechat|adk-web|kagent)"
 	@echo "=============================================================================="
@@ -32,7 +32,7 @@ verify: ## Run offline Go race tests, Python checks, dry-run manifests, and SPDX
 	  frontends/adk-web/topo2_agent/__init__.py \
 	  frontends/adk-web/topo2_agent/agent.py
 	@$(PYTHON) -m unittest local-harness/test_local_harness.py
-	@bash -n deploy/deploy.sh deploy/setup-pubsub.sh local-harness/run_local_harness_e2e.sh
+	@bash -n deploy/deploy.sh local-harness/run_local_harness_e2e.sh
 	@./deploy/deploy.sh --frontend librechat --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 13, f"expected >=13 K8s objects for librechat, got {len(docs)}"'
 	@./deploy/deploy.sh --frontend adk-web --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 10, f"expected >=10 K8s objects for adk-web, got {len(docs)}"'
 	@./deploy/deploy.sh --frontend kagent --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 15, f"expected >=15 YAML docs for kagent, got {len(docs)}"'

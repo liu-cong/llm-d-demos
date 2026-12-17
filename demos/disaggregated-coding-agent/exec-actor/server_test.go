@@ -86,7 +86,7 @@ func TestStatelessModeRejectsStatefulTools(t *testing.T) {
 	okResp := doExec(t, srv, ExecRequest{
 		RequestID: "s1",
 		ToolName:  "WebSearch",
-		ArgsJSON:  `{"query":"llm-d-async gcp pubsub"}`,
+		ArgsJSON:  `{"query":"llm-d agent substrate"}`,
 	})
 	if okResp.ExitCode != 0 || !strings.Contains(okResp.Stdout, "stateless-pod-pool") {
 		t.Fatalf("unexpected stateless resp: %+v", okResp)

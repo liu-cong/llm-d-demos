@@ -4,13 +4,11 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,7 +65,7 @@ func TestInferGatewayDirectStreamFrame1AndKVPrefetch(t *testing.T) {
 	defer vllmSrv.Close()
 
 	f1Ch := make(chan Frame1Notification, 2)
-	cbCh := make(chan PubSubPushEnvelope, 2)
+	cbCh := make(chan ResultMessage, 2)
 	cbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/frame1":
@@ -79,12 +77,12 @@ func TestInferGatewayDirectStreamFrame1AndKVPrefetch(t *testing.T) {
 			f1Ch <- n
 			w.WriteHeader(http.StatusOK)
 		case "/infer":
-			var env PubSubPushEnvelope
-			if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			var res ResultMessage
+			if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			cbCh <- env
+			cbCh <- res
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -133,17 +131,9 @@ func TestInferGatewayDirectStreamFrame1AndKVPrefetch(t *testing.T) {
 		t.Fatal("timed out waiting for Frame-1 notification")
 	}
 
-	// Verify completion callback arrives wrapped as PubSubPushEnvelope -> ResultMessage.
+	// Verify completion callback arrives as ResultMessage JSON.
 	select {
-	case env := <-cbCh:
-		rawWire, err := base64.StdEncoding.DecodeString(env.Message.Data)
-		if err != nil {
-			t.Fatalf("decode base64 envelope: %v", err)
-		}
-		var res ResultMessage
-		if err := json.Unmarshal(rawWire, &res); err != nil {
-			t.Fatalf("unmarshal ResultMessage: %v", err)
-		}
+	case res := <-cbCh:
 		if res.ID != "req-stream-1" || res.StatusCode != 200 || !strings.Contains(res.Payload, "pytest -q") {
 			t.Fatalf("unexpected completion ResultMessage: %+v", res)
 		}
@@ -178,120 +168,20 @@ func TestInferGatewayDirectStreamFrame1AndKVPrefetch(t *testing.T) {
 	}
 }
 
-func TestInferGatewayPubSubPublishAndPullRoundTrip(t *testing.T) {
-	var (
-		mu          sync.Mutex
-		published   []PubSubRequest
-		resultQueue []receivedPubSubMessage
-		acked       []string
-	)
-
-	// Fake GCP Pub/Sub REST v1 server simulating llm-d-async producing a ResultMessage.
-	psSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test-wi-token" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		switch {
-		case strings.HasSuffix(r.URL.Path, ":publish"):
-			var body struct {
-				Messages []struct {
-					Data string `json:"data"`
-				} `json:"messages"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			for _, m := range body.Messages {
-				raw, _ := base64.StdEncoding.DecodeString(m.Data)
-				var req PubSubRequest
-				_ = json.Unmarshal(raw, &req)
-				mu.Lock()
-				published = append(published, req)
-				// Immediately enqueue a llm-d-async ResultMessage on results-sub.
-				resWire, _ := json.Marshal(ResultMessage{
-					ID:          req.ID,
-					StatusCode:  200,
-					ContentType: "application/json",
-					Payload:     `{"id":"cmpl-ps-1","choices":[{"index":0,"message":{"role":"assistant","content":"hello from llm-d-async"},"finish_reason":"stop"}]}`,
-				})
-				resultQueue = append(resultQueue, receivedPubSubMessage{
-					AckID: "ack-" + req.ID,
-					Message: PubSubPushMessage{
-						Data:        base64.StdEncoding.EncodeToString(resWire),
-						MessageID:   "ps-msg-1",
-						PublishTime: time.Now().UTC().Format(time.RFC3339Nano),
-					},
-				})
-				mu.Unlock()
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"messageIds": []string{"pub-1"}})
-
-		case strings.HasSuffix(r.URL.Path, ":pull"):
-			mu.Lock()
-			out := resultQueue
-			resultQueue = nil
-			mu.Unlock()
-			if len(out) == 0 {
-				time.Sleep(25 * time.Millisecond)
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"receivedMessages": out})
-
-		case strings.HasSuffix(r.URL.Path, ":acknowledge"):
-			var body struct {
-				AckIDs []string `json:"ackIds"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			acked = append(acked, body.AckIDs...)
-			mu.Unlock()
-			writeJSON(w, http.StatusOK, map[string]any{})
-
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer psSrv.Close()
-
-	// Metadata server returning a Workload Identity token.
-	metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Metadata-Flavor") != "Google" {
-			http.Error(w, "missing Metadata-Flavor", http.StatusForbidden)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"access_token": "test-wi-token", "expires_in": 3600})
-	}))
-	defer metaSrv.Close()
-
-	cbCh := make(chan PubSubPushEnvelope, 2)
-	cbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var env PubSubPushEnvelope
-		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		cbCh <- env
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer cbSrv.Close()
-
-	psClient, err := NewPubSubClient(PubSubConfig{
-		ProjectID:        "example-gcp-project",
-		ReqTopic:         "topo2-llm-requests",
-		ResSub:           "topo2-llm-results-sub",
-		APIBase:          psSrv.URL,
-		MetadataTokenURL: metaSrv.URL,
-	})
-	if err != nil {
-		t.Fatalf("NewPubSubClient: %v", err)
+func TestInferGatewayRejectsUnsupportedDispatchModeAndMissingURL(t *testing.T) {
+	if _, err := NewServer(Config{}); err == nil {
+		t.Fatal("expected NewServer to fail when DirectStreamURL is empty")
 	}
 
+	vllmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer vllmSrv.Close()
+
 	srv, err := NewServer(Config{
-		PubSub:           psClient,
-		PubSubPullers:    1,
-		KVOffloadEnabled: true,
-		RequestTimeout:   10 * time.Second,
+		DirectStreamURL: vllmSrv.URL,
+		DefaultModel:    "Qwen/Qwen3-32B",
+		RequestTimeout:  5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -299,65 +189,25 @@ func TestInferGatewayPubSubPublishAndPullRoundTrip(t *testing.T) {
 	defer srv.Close()
 
 	reqBody, _ := json.Marshal(AsyncInferRequest{
-		RequestID:   "req-ps-1",
-		SessionID:   "sess-ps-1",
+		RequestID:   "req-bad-mode",
+		SessionID:   "sess-bad-mode",
 		Model:       "Qwen/Qwen3-32B",
-		CallbackURL: cbSrv.URL + "/v1/callbacks/infer",
-		Metadata:    map[string]string{"dispatch_mode": "pubsub"},
+		CallbackURL: "http://127.0.0.1:18080/infer",
+		Metadata:    map[string]string{"dispatch_mode": "unsupported"},
 		Payload:     json.RawMessage(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"ping"}]}`),
 	})
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/inference/background", bytes.NewReader(reqBody)))
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for unsupported dispatch_mode, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	select {
-	case env := <-cbCh:
-		rawWire, err := base64.StdEncoding.DecodeString(env.Message.Data)
-		if err != nil {
-			t.Fatalf("base64 decode: %v", err)
-		}
-		var res ResultMessage
-		if err := json.Unmarshal(rawWire, &res); err != nil {
-			t.Fatalf("unmarshal ResultMessage: %v", err)
-		}
-		if res.ID != "req-ps-1" || res.StatusCode != 200 || !strings.Contains(res.Payload, "hello from llm-d-async") {
-			t.Fatalf("unexpected Pub/Sub ResultMessage: %+v", res)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for Pub/Sub result callback")
-	}
-
-	// Wait briefly for ack call to complete.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(acked)
-		mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	// Verify synchronous POST /v1/chat/completions over Pub/Sub (X-Dispatch-Mode: pubsub).
-	syncReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"sync ping"}]}`))
-	syncReq.Header.Set("X-Dispatch-Mode", "pubsub")
-	syncReq.Header.Set(headerSessionID, "sess-ps-sync")
+	syncReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"ping"}]}`))
+	syncReq.Header.Set("X-Dispatch-Mode", "unsupported")
 	syncRec := httptest.NewRecorder()
 	srv.ServeHTTP(syncRec, syncReq)
-	if syncRec.Code != http.StatusOK || !strings.Contains(syncRec.Body.String(), "hello from llm-d-async") {
-		t.Fatalf("unexpected sync pubsub response %d: %s", syncRec.Code, syncRec.Body.String())
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(published) != 2 || published[0].ID != "req-ps-1" || published[0].Endpoint != "/v1/chat/completions" {
-		t.Fatalf("unexpected published PubSubRequest: %+v", published)
-	}
-	if len(acked) < 1 || acked[0] != "ack-req-ps-1" {
-		t.Fatalf("expected ack-req-ps-1, got %v", acked)
+	if syncRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported X-Dispatch-Mode, got %d: %s", syncRec.Code, syncRec.Body.String())
 	}
 }
 

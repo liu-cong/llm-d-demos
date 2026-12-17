@@ -2,7 +2,7 @@
 
 Run any unmodified local coding CLI (**OpenCode**, **Codex CLI**, or `local_agent_cli.py`) on your developer workstation with **zero web UI** while offloading:
 
-- **LLM inference** to `infer-gateway.topo2-agent.svc:8080/v1/chat/completions` (`llm-d-router` / `llm-d-async:v1.1.0` + `vLLM`).
+- **LLM inference** to `infer-gateway.topo2-agent.svc:8080/v1/chat/completions` (`llm-d-router` + `vLLM`).
 - **Tool execution** over standard MCP JSON-RPC 2.0 (`mcp_bridge.py`) to `topo2-chat-gateway:8080/v1/tools/execute` -> `tool-executor:8080/v1/tools/execute` -> isolated Agent Substrate gVisor actor (`topo2-exec-actor` over SPIFFE mTLS).
 
 ## Files

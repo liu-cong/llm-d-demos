@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Helm values for kagent (v0.10.7, Apache-2.0) wired to Topology 2
-# (topo2-chat-gateway -> infer-gateway / llm-d-async + tool-executor / gVisor actors).
+# (topo2-chat-gateway -> infer-gateway / llm-d + tool-executor / gVisor actors).
 
 rbac:
   namespaces:

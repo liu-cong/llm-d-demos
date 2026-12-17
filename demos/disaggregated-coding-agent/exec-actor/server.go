@@ -469,7 +469,7 @@ func (s *Server) executeStateless(ctx context.Context, normTool string, args map
 		result["query"] = query
 		result["results"] = []map[string]string{
 			{
-				"title":   "Kubernetes Gateway API Inference Extension and llm-d-async Reference",
+				"title":   "Kubernetes Gateway API Inference Extension and llm-d Reference",
 				"snippet": fmt.Sprintf("Indexed technical summary for query %q served by stateless pool pod %s.", query, s.hostname),
 			},
 			{

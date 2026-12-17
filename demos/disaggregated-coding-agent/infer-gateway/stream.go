@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -71,12 +70,12 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 
 	streamBody, err := injectStreamOptions(preparedPayload)
 	if err != nil {
-		s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+		s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 			ID:           req.RequestID,
 			StatusCode:   http.StatusBadRequest,
 			ErrorCode:    "INVALID_REQUEST",
 			ErrorMessage: fmt.Sprintf("prepare stream payload: %v", err),
-		}, "direct-stream")
+		})
 		return
 	}
 
@@ -91,11 +90,11 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 	targetURL := s.directStreamURL + endpointPath
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(streamBody))
 	if err != nil {
-		s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+		s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 			ID:           req.RequestID,
 			ErrorCode:    "INFERENCE_ERROR",
 			ErrorMessage: err.Error(),
-		}, "direct-stream")
+		})
 		return
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -108,11 +107,11 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 	resp, err := s.streamClient.Do(httpReq)
 	if err != nil {
 		s.streamErrors.Add(1)
-		s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+		s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 			ID:           req.RequestID,
 			ErrorCode:    "INFERENCE_ERROR",
 			ErrorMessage: fmt.Sprintf("stream upstream %s failed: %v", targetURL, err),
-		}, "direct-stream")
+		})
 		return
 	}
 	defer resp.Body.Close()
@@ -120,13 +119,13 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		s.streamErrors.Add(1)
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, s.maxBodyBytes))
-		s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+		s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 			ID:           req.RequestID,
 			StatusCode:   resp.StatusCode,
 			Payload:      string(errBody),
 			ContentType:  resp.Header.Get("Content-Type"),
 			ErrorMessage: fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode),
-		}, "direct-stream")
+		})
 		return
 	}
 
@@ -135,11 +134,11 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, s.maxBodyBytes))
 		if err != nil {
 			s.streamErrors.Add(1)
-			s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+			s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 				ID:           req.RequestID,
 				ErrorCode:    "INFERENCE_ERROR",
 				ErrorMessage: fmt.Sprintf("read non-stream response: %v", err),
-			}, "direct-stream")
+			})
 			return
 		}
 		if req.Frame1CallbackURL != "" {
@@ -148,23 +147,23 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 			}
 		}
 		s.recordSessionPrefix(req.SessionID, preparedPayload, rawResp)
-		s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+		s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 			ID:          req.RequestID,
 			StatusCode:  resp.StatusCode,
 			Payload:     string(rawResp),
 			ContentType: "application/json",
-		}, "direct-stream")
+		})
 		return
 	}
 
 	assembled, frame1Detected, frame1Tool, parseErr := s.consumeSSEStream(resp.Body, req)
 	if parseErr != nil {
 		s.streamErrors.Add(1)
-		s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+		s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 			ID:           req.RequestID,
 			ErrorCode:    "INFERENCE_ERROR",
 			ErrorMessage: fmt.Sprintf("parse SSE stream: %v", parseErr),
-		}, "direct-stream")
+		})
 		return
 	}
 
@@ -175,13 +174,13 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 	if frame1Tool != "" {
 		hdrs["x-frame1-tool-name"] = frame1Tool
 	}
-	s.deliverResultEnvelope(ctx, req.CallbackURL, ResultMessage{
+	s.deliverResult(ctx, req.CallbackURL, ResultMessage{
 		ID:          req.RequestID,
 		StatusCode:  http.StatusOK,
 		Payload:     string(assembled),
 		ContentType: "application/json",
 		Headers:     hdrs,
-	}, "direct-stream")
+	})
 }
 
 func (s *Server) consumeSSEStream(body io.Reader, req AsyncInferRequest) ([]byte, bool, string, error) {
@@ -404,20 +403,10 @@ func (s *Server) fireFrame1Async(req AsyncInferRequest, toolName string) {
 	}()
 }
 
-func (s *Server) deliverResultEnvelope(ctx context.Context, callbackURL string, res ResultMessage, subscription string) error {
-	wireBytes, err := json.Marshal(res)
-	if err != nil {
-		return err
+func (s *Server) deliverResult(ctx context.Context, callbackURL string, res ResultMessage) {
+	if err := s.postJSONWithRetry(ctx, callbackURL, res); err != nil {
+		s.callbackErrors.Add(1)
 	}
-	env := PubSubPushEnvelope{
-		Message: PubSubPushMessage{
-			Data:        base64.StdEncoding.EncodeToString(wireBytes),
-			MessageID:   "msg-" + res.ID,
-			PublishTime: time.Now().UTC().Format(time.RFC3339Nano),
-		},
-		Subscription: subscription,
-	}
-	return s.postEnvelopeWithRetry(ctx, callbackURL, env)
 }
 
 func injectStreamOptions(rawPayload []byte) ([]byte, error) {

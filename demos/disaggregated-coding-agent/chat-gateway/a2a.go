@@ -66,7 +66,7 @@ type a2aTask struct {
 func (s *Server) handleAgentCard(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":            "topo2-coding-agent",
-		"description":     "Topology 2 Split-Plane Autonomous Coding Agent backed by llm-d (infer-gateway + llm-d-async) and Agent Substrate gVisor actors (tool-executor).",
+		"description":     "Topology 2 Split-Plane Autonomous Coding Agent backed by llm-d (infer-gateway) and Agent Substrate gVisor actors (tool-executor).",
 		"url":             s.publicURL,
 		"version":         "1.0.0",
 		"protocolVersion": "0.3.0",

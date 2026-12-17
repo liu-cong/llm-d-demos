@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+# Topology 2 Inference Plane: infer-gateway adapter routing directly to
+# ${EPP_URL} via SSE/HTTP.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: infer-gateway
+  namespace: ${NAMESPACE}
+  labels:
+    app: infer-gateway
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: infer-gateway
+  template:
+    metadata:
+      labels:
+        app: infer-gateway
+        app.kubernetes.io/part-of: disaggregated-coding-agent
+    spec:
+      serviceAccountName: infer-gateway
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: infer-gateway
+          image: "${INFER_GATEWAY_IMAGE}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --addr=:8080
+            - --direct-stream-url=${EPP_URL}
+            - --default-model=${MODEL_NAME}
+            - --kv-offload-enabled=false
+            - --request-timeout=180s
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: infer-gateway
+  namespace: ${NAMESPACE}
+  labels:
+    app: infer-gateway
+    app.kubernetes.io/part-of: disaggregated-coding-agent
+spec:
+  type: ClusterIP
+  selector:
+    app: infer-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
