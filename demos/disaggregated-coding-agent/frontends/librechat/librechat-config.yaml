@@ -12,7 +12,7 @@ metadata:
     app.kubernetes.io/part-of: ${APP_PART_OF}
 data:
   librechat.yaml: |
-    version: 1.3.5
+    version: 1.3.13
     cache: true
     endpoints:
       custom:
