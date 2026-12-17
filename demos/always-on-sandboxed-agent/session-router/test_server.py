@@ -534,11 +534,13 @@ def test_router_config_from_env_defaults() -> None:
     live_cfg = sr.RouterConfig.from_env({})
     assert live_cfg.atespace == "agent-hermes-interactive"
     assert live_cfg.actor_template == "hermes"
+    assert live_cfg.actor_templates == ()
     assert live_cfg.local_demo_mode is False
 
     local_cfg = sr.RouterConfig.from_env({"LOCAL_DEMO_MODE": "1"})
     assert local_cfg.atespace == "local-demo"
     assert local_cfg.actor_template == "hermes"
+    assert local_cfg.actor_templates == ("hermes", "opencode")
     assert local_cfg.local_demo_mode is True
 
 
@@ -604,6 +606,58 @@ def test_optional_hermes_api_key_by_template(tmp_path: pathlib.Path) -> None:
                 # Failing Hermes key checks must not create actors or hit upstream.
                 assert len(captured) == 1
                 assert len(ctrl.created) == 1
+
+            # Mixed-case "Hermes" still requires/resolves HERMES_API_KEY.
+            with pytest.raises(RuntimeError, match="HERMES_API_KEY"):
+                cfg.resolve_hermes_api_key("Hermes")
+
+            # Non-Hermes templates never receive Authorization even when hermes_api_key or local_demo_mode is set.
+            cfg_with_key = sr.RouterConfig(
+                atenet_addr=str(actor_srv.make_url("")).rstrip("/"),
+                actor_template="hermes",
+                hermes_key_file=str(tmp_path / "missing-hermes-key"),
+                hermes_api_key="secret-hermes-key",
+                egress_policy_path="",
+                local_demo_mode=False,
+            )
+            assert cfg_with_key.resolve_hermes_api_key("Hermes") == "secret-hermes-key"
+            assert cfg_with_key.resolve_hermes_api_key("opencode") is None
+            app_with_key = sr.create_app(
+                cfg_with_key,
+                controller=FakeSubstrateController(cfg_with_key, templates=["hermes", "opencode"]),
+                start_background_tasks=False,
+            )
+            async with TestClient(TestServer(app_with_key)) as client_with_key:
+                r_key_oc = await client_with_key.post(
+                    "/v1/chat/completions",
+                    headers={"X-Session-Id": "sess-opencode-with-key"},
+                    json={"model": "opencode", "messages": [{"role": "user", "content": "hi"}], "stream": False},
+                )
+                assert r_key_oc.status == 200
+                assert len(captured) == 2
+                assert "Authorization" not in captured[1]["headers"]
+
+            cfg_local = sr.RouterConfig(
+                atenet_addr=str(actor_srv.make_url("")).rstrip("/"),
+                actor_template="hermes",
+                actor_templates=("hermes", "opencode"),
+                hermes_key_file=str(tmp_path / "missing-hermes-key"),
+                hermes_api_key="",
+                egress_policy_path="",
+                local_demo_mode=True,
+            )
+            assert cfg_local.resolve_hermes_api_key("Hermes") == "local-demo-key"
+            assert cfg_local.resolve_hermes_api_key("opencode") is None
+            app_local = sr.create_app(cfg_local, start_background_tasks=False)
+            async with TestClient(TestServer(app_local)) as client_local:
+                r_local_oc = await client_local.post(
+                    "/v1/chat/completions",
+                    headers={"X-Session-Id": "sess-opencode-local"},
+                    json={"model": "opencode", "messages": [{"role": "user", "content": "hi"}], "stream": False},
+                )
+                assert r_local_oc.status == 200
+                assert len(captured) == 3
+                assert "Authorization" not in captured[2]["headers"]
 
     asyncio.run(_run())
 

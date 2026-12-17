@@ -51,7 +51,7 @@ verify: ## Run offline syntax, manifest, license, and unit-test checks
 	@if $(PYTHON) -c "import aiohttp, pytest" >/dev/null 2>&1; then \
 	  $(PYTHON) -m pytest -q session-router/test_server.py; \
 	elif [ -n "$(UV)" ]; then \
-	  $(UV) run --with aiohttp --with pytest pytest -q session-router/test_server.py; \
+	  $(UV) run --with-requirements session-router/requirements.txt pytest -q session-router/test_server.py; \
 	else \
 	  echo "ERROR: pytest and aiohttp are required for 'make verify' (install them in $(PYTHON) or install uv)." >&2; \
 	  exit 1; \

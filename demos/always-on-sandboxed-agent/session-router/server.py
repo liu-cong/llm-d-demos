@@ -111,6 +111,9 @@ class RouterConfig:
         return raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
 
     def resolve_hermes_api_key(self, actor_template: str | None = None) -> str | None:
+        tpl = (actor_template.strip() if actor_template and actor_template.strip() else self.actor_template).lower()
+        if tpl != "hermes" and not tpl.startswith("hermes-"):
+            return None
         if self.hermes_api_key.strip():
             return self.hermes_api_key.strip()
         p = pathlib.Path(self.hermes_key_file)
@@ -118,10 +121,7 @@ class RouterConfig:
             return key
         if self.local_demo_mode:
             return "local-demo-key"
-        tpl = actor_template.strip() if actor_template and actor_template.strip() else self.actor_template
-        if tpl == "hermes" or tpl.startswith("hermes-"):
-            raise RuntimeError("HERMES_API_KEY is not configured")
-        return None
+        raise RuntimeError("HERMES_API_KEY is not configured")
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "RouterConfig":
@@ -133,7 +133,7 @@ class RouterConfig:
             "ATENET_ADDR",
             "http://127.0.0.1:8087" if local else "atenet-router.ate-system.svc:443",
         )
-        default_templates = ("hermes-interactive", "opencode-interactive") if local else ()
+        default_templates = ("hermes", "opencode") if local else ()
         raw_templates = tuple(t.strip() for t in src.get("ACTOR_TEMPLATES", "").split(",") if t.strip())
         return cls(
             port=_num(src, "PORT", 8090, int),
