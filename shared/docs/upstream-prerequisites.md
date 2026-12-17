@@ -16,16 +16,26 @@ Install the Agent Substrate control plane (`ate-api`, `atenet-router`, `atelet`,
 
 - **Core substrate:** [`agent-substrate/substrate`](https://github.com/agent-substrate/substrate) (CRDs `WorkerPool`, `ActorTemplate`, `atespace`, `kubectl-ate` CLI, and actor lifecycle runtime).
 - **GKE deployment & SPIFFE ingress:** [`ai-on-gke/substrate-gke`](https://github.com/ai-on-gke/substrate-gke) (cluster setup, gVisor node pools, and `ate-setup --ingress-allowed-spiffe-ids` to authorize demo service accounts against `atenet-router`).
+- **Artifact Registry pull access (`atelet`):** When pushing demo or `ate-env` images to a custom `IMAGE_REGISTRY` (such as Google Artifact Registry), grant the `atelet` Workload Identity service account (`ns/ate-system/sa/atelet`) `roles/artifactregistry.reader` on that registry so `atelet` can pull `ActorTemplate` images.
 
 ## 3. Native MCP Sandbox Environment (`agent-substrate/env`)
 
 Required by Topology 2 disaggregated demos (`demos/disaggregated-coding-agent/`, `demos/cross-plane-disaggregated-agent/`) that connect frontends or cross-plane services directly to `ate-env-api` Streamable HTTP MCP:
 
 - **Environment service:** [`agent-substrate/env`](https://github.com/agent-substrate/env) (`ate-env-api` in namespace `ate-env` on port `7777`, `ate-env` CLI, and `ate-env manifest` / `ate-env create` quickstart).
+- **Building `v0.0.10` from source (`ko` + `jq`):** Tag `v0.0.10` has no prebuilt release binaries and `ghcr.io` images are not publicly pullable. Build the CLI and push `ate-env-guest`, `ate-env-api`, and `ateworker-gvisor` with `ko` from a local checkout:
+  - Install `jq` before running `make install-access` (the target checks `command -v jq`).
+  - Run `ATE_ENV_IMAGE_REPO="${IMAGE_REGISTRY}/ate-env" make build-cli images` to build `bin/ate-env` and record digest-pinned image refs in `bin/*.image`.
+- **SPIFFE ingress allowlist:** Add `spiffe://cluster.local/ns/ate-env/sa/default` to `atenet-router`'s `--ingress-allowed-spiffe-ids` in `ate-system` (preserving existing allowlist entries) so `ate-env-api` can connect to guest actors.
+- **Snapshot location (`PerTemplateSnapshotLocation=off`):** `ate-env manifest template` emits `storageLocation`, which `ate-api` rejects (`Forbidden`) unless `--preview=PerTemplateSnapshotLocation` is enabled. Strip `storageLocation` from the generated manifest (for example, `grep -v '^ *storageLocation:'`) before passing it to `kubectl-ate create actor-template -f -`.
 
-## 4. Quick Checklist
+## 4. Shared Frontend Overrides (`kagent`)
+
+- **`KAGENT_NAMESPACE` override:** `shared/deploy/lib.sh` (`install_kagent_helm` / `uninstall_kagent_helm`) defaults `KAGENT_NAMESPACE` to `kagent`, which collides if a `kagent` Helm release already exists in the cluster. Export `KAGENT_NAMESPACE=<dedicated-namespace>` (for example `kagent-demo`) to isolate the demo release; `shared/frontends/kagent/values-base.yaml` scopes `rbac.namespaces` to `${KAGENT_NAMESPACE}` and disables stock cluster agents to avoid cluster-scoped RBAC collisions.
+
+## 5. Quick Checklist
 
 1. `llm-d` model server + `agent-substrate-epp` healthy in `llm-d-agent-substrate`.
-2. Agent Substrate (`ate-api`, `atenet-router`, `atelet`) running with SPIFFE allowlist configured for any demo callers.
-3. For Topology 2 demos: `ate-env-api` deployed in `ate-env` and target environment created via `ate-env create`.
-4. `IMAGE_REGISTRY` exported (or `IMAGE_REPO` alias) and `FRONTEND` explicitly selected (`adk-web`, `kagent`, or `librechat`) before running a demo's `deploy/deploy.sh`.
+2. Agent Substrate (`ate-api`, `atenet-router`, `atelet`) running with SPIFFE allowlist configured for demo callers (plus `spiffe://cluster.local/ns/ate-env/sa/default` for Topology 2) and `roles/artifactregistry.reader` granted to `atelet` on `IMAGE_REGISTRY`.
+3. For Topology 2 demos: `ate-env-api` built from source (`make build-cli images`) and deployed in `ate-env` (with `storageLocation` omitted if `PerTemplateSnapshotLocation=off`), and target environment created via `ate-env create`.
+4. `IMAGE_REGISTRY` exported (or `IMAGE_REPO` alias), `FRONTEND` explicitly selected (`adk-web`, `kagent`, or `librechat`), and `KAGENT_NAMESPACE` set when deploying `kagent` on a shared cluster before running a demo's `deploy/deploy.sh`.
