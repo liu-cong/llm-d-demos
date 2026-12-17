@@ -23,8 +23,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install validator dependencies
-        run: python3 -m pip install --no-cache-dir pyyaml
+      - name: Install validator and demo verification dependencies
+        run: |
+          python3 -m pip install --no-cache-dir pyyaml
+          find demos -maxdepth 4 -name requirements.txt -exec python3 -m pip install --no-cache-dir -r {} \;
 
       - name: Run catalog & demo validation
         run: python3 scripts/validate.py
