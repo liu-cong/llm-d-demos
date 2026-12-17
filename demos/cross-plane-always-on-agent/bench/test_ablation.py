@@ -17,6 +17,7 @@ import copy
 import json
 import math
 import os
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -28,7 +29,9 @@ from cpo_e2e_bench import (
     _router_proxy_needs_rebuild,
     check_cpo_health,
     extract_go_vcs_metadata,
+    main as cpo_e2e_bench_main,
     run_live_cpo_benchmark,
+    run_single_turn,
 )
 from run_tracelab_ablation import (
     ACTOR_PROFILES,
@@ -248,7 +251,9 @@ def test_cpo_e2e_bench_fails_hard_when_server_unreachable() -> None:
         check_cpo_health("http://127.0.0.1:19999", timeout_s=0.5)
 
 
-def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
+def test_cpo_e2e_bench_against_mock_cpo_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify live xplane HTTP microbenchmark end-to-end including 503 suspend -> replay hit."""
     state: dict[str, Any] = {
         "config": {
@@ -308,6 +313,7 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
 
             if self.path == "/v1/chat/completions":
                 seen_actors.append(self.headers.get("X-Actor-Name", ""))
+                seen_models.append(body.get("model", ""))
                 call_id = self.headers.get("X-Agent-Call-Id", "")
                 if call_id in state["store"]:
                     state["metrics"]["replay_hits"] += 1
@@ -341,6 +347,7 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
             self._send(404, {"error": "not found"})
 
     seen_actors: list[str] = []
+    seen_models: list[str] = []
     server = HTTPServer(("127.0.0.1", 0), MockXPlaneHandler)
     port = server.server_address[1]
     t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -353,6 +360,7 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
             repeats=2,
             wake_retry_delay_ms=1.0,
         )
+        assert res["config"]["model"] == "Qwen/Qwen3-32B"
         assert res["modes"]["baseline"]["total_errors"] == 0
         assert res["modes"]["baseline"]["total_suspend_events"] == 0
         assert res["modes"]["plane_a_actor_only"]["total_suspend_events"] == 6
@@ -361,8 +369,10 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
         assert res["modes"]["combined_cross_plane"]["total_errors"] == 0
         assert res["modes"]["combined_cross_plane"]["total_replay_hits"] == 6
         assert all(a.startswith("actor-") for a in seen_actors)
+        assert seen_models and all(m == "Qwen/Qwen3-32B" for m in seen_models)
 
         seen_actors.clear()
+        seen_models.clear()
         res_ns = run_live_cpo_benchmark(
             cpo_url=f"http://127.0.0.1:{port}",
             cpo_admin_url=f"http://127.0.0.1:{port}",
@@ -370,14 +380,57 @@ def test_cpo_e2e_bench_against_mock_cpo_server() -> None:
             repeats=1,
             wake_retry_delay_ms=1.0,
             atespace="agent-hermes-interactive",
+            model="custom/qwen3-override",
         )
         assert res_ns["config"]["atespace"] == "agent-hermes-interactive"
+        assert res_ns["config"]["model"] == "custom/qwen3-override"
         assert seen_actors and all(
             a.startswith("agent-hermes-interactive/actor-") for a in seen_actors
         )
+        assert seen_models and all(m == "custom/qwen3-override" for m in seen_models)
+
+        seen_actors.clear()
+        seen_models.clear()
+        cli_out = tmp_path / "cli_e2e_out.json"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "cpo_e2e_bench.py",
+                "--cpo-url",
+                f"http://127.0.0.1:{port}",
+                "--cpo-admin-url",
+                f"http://127.0.0.1:{port}",
+                "--atespace",
+                "agent-hermes-interactive",
+                "--model",
+                "cli/custom-model",
+                "--rounds",
+                "1",
+                "--repeats",
+                "1",
+                "--wake-retry-delay-ms",
+                "1",
+                "--output",
+                str(cli_out),
+            ],
+        )
+        assert cpo_e2e_bench_main() == 0
+        assert seen_models and all(m == "cli/custom-model" for m in seen_models)
+        cli_data = json.loads(cli_out.read_text(encoding="utf-8"))
+        assert cli_data["config"]["model"] == "cli/custom-model"
+        assert cli_data["config"]["atespace"] == "agent-hermes-interactive"
+        assert cli_data["modes"]["plane_a_actor_only"]["total_replay_hits"] == 1
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_cpo_e2e_bench_rejects_empty_model() -> None:
+    with pytest.raises(ValueError, match="model"):
+        run_single_turn("http://127.0.0.1:19999", "s1", "a1", "c1", "hi", model="   ")
+    with pytest.raises(ValueError, match="model"):
+        run_live_cpo_benchmark("http://127.0.0.1:19999", model="")
 
 
 def test_plane_a_threshold_equality_matches_xplane_policy() -> None:

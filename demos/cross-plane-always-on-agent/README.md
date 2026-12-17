@@ -120,8 +120,9 @@ DATASET_PATH=/path/to/replay_sessions.jsonl python3 bench/run_tracelab_ablation.
 uv run --with matplotlib python3 bench/generate_charts.py
 
 # Optional: run live CPO E2E microbenchmark against an allowlisted cluster CPO
-# (pass --atespace so X-Actor-Name is formatted as <atespace>/<actor>)
-python3 bench/cpo_e2e_bench.py --cpo-url http://127.0.0.1:8085 --cpo-admin-url http://127.0.0.1:9090 --atespace "${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
+# (--atespace formats X-Actor-Name as <atespace>/<actor>; --model defaults to Qwen/Qwen3-32B;
+# note: plane_a_enabled=true against a live ateapi-http bridge expects pre-created actors or mock/loopback ateapi-http)
+python3 bench/cpo_e2e_bench.py --cpo-url http://127.0.0.1:8085 --cpo-admin-url http://127.0.0.1:9090 --atespace "${INTERACTIVE_ATESPACE:-agent-hermes-interactive}" --model "${MODEL_NAME:-Qwen/Qwen3-32B}"
 ```
 
 Import `deploy/observability/grafana-cross-plane-dashboard.json` into Grafana (**Dashboards -> Import -> Upload dashboard JSON file**, selecting your Prometheus datasource) for combined Plane A and Plane B observability.

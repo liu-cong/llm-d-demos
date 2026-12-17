@@ -43,7 +43,22 @@ _DEFAULT_DATASET_ENV = (
 )
 DEFAULT_DATASET_PATH = Path(_DEFAULT_DATASET_ENV) if _DEFAULT_DATASET_ENV else None
 DEFAULT_CPO_ADMIN_URL = "http://127.0.0.1:9090"
+DEFAULT_MODEL = "Qwen/Qwen3-32B"
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parent / "results" / "cpo_e2e_results.json"
+
+
+def _validate_atespace(atespace: str) -> str:
+    clean = atespace.strip().strip("/")
+    if any(ch.isspace() for ch in clean):
+        raise ValueError(f"atespace must not contain whitespace: {atespace!r}")
+    return clean
+
+
+def _validate_model(model: str) -> str:
+    clean = model.strip()
+    if not clean:
+        raise ValueError("model must be a non-empty string")
+    return clean
 
 PATCHABLE_CONFIG_KEYS = frozenset(
     {
@@ -249,12 +264,14 @@ def spawn_local_xplane_stack(
     xplane_bin: Path | None = None,
     xplane_dir: Path = DEFAULT_XPLANE_DIR,
     dataset_path: Path | None = DEFAULT_DATASET_PATH,
+    atespace: str = "",
 ) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """Spawn router-predictor-proxy + loopback ateapi-http + real `xplane` Topology 1."""
     if dataset_path is None or not dataset_path.is_file():
         raise FileNotFoundError(
             "TraceLab dataset not found; pass --dataset /path/to/replay_sessions.jsonl or set DATASET_PATH"
         )
+    atespace_clean = _validate_atespace(atespace)
 
     ate_counts = {"suspend": 0, "resume": 0}
     ate_lock = threading.Lock()
@@ -342,7 +359,7 @@ def spawn_local_xplane_stack(
                 f"--ate-endpoint=http://127.0.0.1:{ate_port}",
                 "--kv-backend=session-control",
                 f"--session-control-url=http://127.0.0.1:{router_port}",
-                "--atespace=bench-topo1",
+                f"--atespace={atespace_clean or 'bench-topo1'}",
                 "--in-actor-replay=true",
                 "--prewarm-mode=demand-wake",
                 "--suspend-threshold-ms=500",
@@ -432,15 +449,17 @@ def run_single_turn(
     actor_name: str,
     call_id: str,
     prompt_text: str,
+    model: str = DEFAULT_MODEL,
     wake_retry_delay_ms: float = 30.0,
     demo_delay_ms: int = 25,
     max_retries: int = 8,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Execute one chat completion turn against `xplane` with deterministic `X-Agent-Call-Id` retry."""
+    model_clean = _validate_model(model)
     url = f"{cpo_url.rstrip('/')}/v1/chat/completions"
     payload = {
-        "model": "qwen3-32b",
+        "model": model_clean,
         "messages": [{"role": "user", "content": prompt_text}],
         "max_tokens": 256,
         "demo_delay_ms": demo_delay_ms,
@@ -522,6 +541,7 @@ def run_live_cpo_benchmark(
     cpo_admin_url: str | None = None,
     demo_delay_ms: int = 25,
     atespace: str = "",
+    model: str = DEFAULT_MODEL,
     stack_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Interleaved multi-run live HTTP benchmark against `xplane` Topology 1."""
@@ -529,9 +549,8 @@ def run_live_cpo_benchmark(
         raise ValueError("rounds_per_run must be > 0")
     if repeats <= 0:
         raise ValueError("repeats must be > 0")
-    atespace_clean = atespace.strip().strip("/")
-    if any(ch.isspace() for ch in atespace_clean):
-        raise ValueError(f"atespace must not contain whitespace: {atespace!r}")
+    atespace_clean = _validate_atespace(atespace)
+    model_clean = _validate_model(model)
 
     base = cpo_url.rstrip("/")
     admin_base = (cpo_admin_url or cpo_url).rstrip("/")
@@ -580,6 +599,7 @@ def run_live_cpo_benchmark(
                         actor_name=actor_name,
                         call_id=call_id,
                         prompt_text=f"Run bash test suite iteration {r_idx} for {mode_name}.",
+                        model=model_clean,
                         wake_retry_delay_ms=wake_retry_delay_ms,
                         demo_delay_ms=demo_delay_ms,
                     )
@@ -664,6 +684,7 @@ def run_live_cpo_benchmark(
             "wake_retry_delay_ms": wake_retry_delay_ms,
             "demo_delay_ms": demo_delay_ms,
             "atespace": atespace_clean or None,
+            "model": model_clean,
         },
         "modes": summary,
     }
@@ -732,8 +753,15 @@ def main() -> int:
         default="",
         help="Optional Agent Substrate atespace prefix for X-Actor-Name (<atespace>/<actor>) when targeting an allowlisted CPO",
     )
+    parser.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        help=f"Model name sent in /v1/chat/completions requests (default: {DEFAULT_MODEL})",
+    )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH, help="Output JSON path")
     args = parser.parse_args()
+    atespace_clean = _validate_atespace(args.atespace)
+    model_clean = _validate_model(args.model)
 
     if args.cpo_url.strip():
         admin_url = args.cpo_admin_url.strip() or DEFAULT_CPO_ADMIN_URL
@@ -744,13 +772,15 @@ def main() -> int:
             repeats=args.repeats,
             wake_retry_delay_ms=args.wake_retry_delay_ms,
             demo_delay_ms=args.demo_delay_ms,
-            atespace=args.atespace,
+            atespace=atespace_clean,
+            model=model_clean,
         )
     else:
         with spawn_local_xplane_stack(
             xplane_bin=args.xplane_bin,
             xplane_dir=args.xplane_dir,
             dataset_path=args.dataset,
+            atespace=atespace_clean,
         ) as (data_url, admin_url, stack_meta):
             result = run_live_cpo_benchmark(
                 cpo_url=data_url,
@@ -759,7 +789,8 @@ def main() -> int:
                 repeats=args.repeats,
                 wake_retry_delay_ms=args.wake_retry_delay_ms,
                 demo_delay_ms=args.demo_delay_ms,
-                atespace=args.atespace,
+                atespace=atespace_clean,
+                model=model_clean,
                 stack_meta=stack_meta,
             )
 
