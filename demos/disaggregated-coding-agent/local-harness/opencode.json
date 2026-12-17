@@ -6,7 +6,7 @@
       "name": "llm-d Topology 2 (Qwen/Qwen3-32B)",
       "options": {
         "baseURL": "http://127.0.0.1:18080/v1",
-        "apiKey": "topo2-local-dev"
+        "apiKey": "{env:TOPO2_API_KEY}"
       },
       "models": {
         "Qwen/Qwen3-32B": {

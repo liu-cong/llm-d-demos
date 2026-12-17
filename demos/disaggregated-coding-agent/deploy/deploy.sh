@@ -8,33 +8,50 @@
 # native Streamable HTTP MCP (${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp).
 #
 # Supports:
-#   --frontend librechat|adk-web|kagent   (default: librechat)
-#   --dry-run                             Render manifests offline and verify vars
-#   --teardown                            Delete deployed workloads
-#   --skip-build                          Skip adk-web container image build/push
+#   --frontend <adk-web|kagent|librechat>  Required frontend (no default)
+#   --dry-run                              Render manifests offline and verify vars
+#   --teardown                             Delete deployed workloads
+#   --skip-build                           Skip adk-web container image build/push
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${DEMO_DIR}/../.." && pwd)"
+
+# shellcheck source=../../shared/deploy/lib.sh
+source "${REPO_ROOT}/shared/deploy/lib.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: deploy/deploy.sh --frontend <adk-web|kagent|librechat> [options]
+
+Options:
+  --frontend <name>   Frontend to deploy/render/teardown (required: adk-web, kagent, librechat)
+  --dry-run           Render manifests offline and verify template variables
+  --teardown          Delete deployed workloads
+  --skip-build        Skip building/pushing the adk-web container image
+  -h, --help          Show this usage message
+EOF
+}
 
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
 NAMESPACE="${NAMESPACE:-topo2-agent}"
 ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 KAGENT_VERSION="${KAGENT_VERSION:-0.10.7}"
-ATESPACE="${ATESPACE:-ate-env}"
 ENV_ID="${ENV_ID:-topo2-sandbox}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
-FRONTEND="${FRONTEND:-librechat}"
+FRONTEND="${FRONTEND:-}"
 
 EPP_URL="${EPP_URL:-http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80}"
 ATE_ENV_URL="${ATE_ENV_URL:-http://ate-env-api.ate-env.svc.cluster.local:7777}"
 
-IMAGE_REGISTRY="${IMAGE_REGISTRY:-${IMAGE_REPO:-your-registry.example.com/your-project/llmd-demos}}"
+normalize_image_registry "your-registry.example.com/your-project/llmd-demos"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 ADK_WEB_IMAGE="${ADK_WEB_IMAGE:-${IMAGE_REGISTRY}/topo2-adk-web:${IMAGE_TAG}}"
-ATEWORKER_GVISOR_IMAGE="${ATEWORKER_GVISOR_IMAGE:-ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.0}"
 
+APP_PART_OF="${APP_PART_OF:-disaggregated-coding-agent}"
+LIBRECHAT_CONFIG_MAP="${LIBRECHAT_CONFIG_MAP:-librechat-topo2-config}"
 LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/danny-avila/librechat:latest}"
 MONGODB_IMAGE="${MONGODB_IMAGE:-mongo:7}"
 LIBRECHAT_DOMAIN_CLIENT="${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:3080}"
@@ -57,87 +74,69 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --frontend)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --frontend requires a value (librechat|adk-web|kagent)" >&2
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
+        echo "ERROR: --frontend requires a value (adk-web|kagent|librechat)" >&2
+        usage >&2
         exit 1
       fi
       FRONTEND="$2"
       shift 2
       ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     *)
-      echo "ERROR: unknown argument '$1' (supported: --frontend librechat|adk-web|kagent, --dry-run, --teardown, --skip-build)" >&2
+      echo "ERROR: unknown argument '$1'" >&2
+      usage >&2
       exit 1
       ;;
   esac
 done
 
-case "${FRONTEND}" in
-  librechat|adk-web|kagent) ;;
-  *)
-    echo "ERROR: unsupported FRONTEND '${FRONTEND}' (supported: librechat, adk-web, kagent)" >&2
-    exit 1
-    ;;
-esac
+require_frontend "${FRONTEND}" usage
 
-export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE ATESPACE ENV_ID MODEL_NAME
-export EPP_URL ATE_ENV_URL
-export ADK_WEB_IMAGE ATEWORKER_GVISOR_IMAGE
-export LIBRECHAT_IMAGE MONGODB_IMAGE LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
+export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE ENV_ID MODEL_NAME
+export EPP_URL ATE_ENV_URL ADK_WEB_IMAGE
+export APP_PART_OF LIBRECHAT_CONFIG_MAP LIBRECHAT_IMAGE MONGODB_IMAGE LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 
-VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${ATESPACE} ${ENV_ID} ${MODEL_NAME} ${EPP_URL} ${ATE_ENV_URL} ${ADK_WEB_IMAGE} ${ATEWORKER_GVISOR_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
-
-render_file() {
-  local src="$1"
-  local rendered
-  if command -v envsubst >/dev/null 2>&1; then
-    rendered="$(envsubst "${VARS}" < "${src}")"
-  else
-    rendered="$(python3 -c '
-import os, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), m.group(0)), text))
-' "${src}")"
-  fi
-  if grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}"; then
-    echo "ERROR: unresolved template variable(s) in $(basename "${src}"):" >&2
-    grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}" >&2
-    exit 1
-  fi
-  printf '%s\n' "${rendered}"
-}
+VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${ENV_ID} ${MODEL_NAME} ${EPP_URL} ${ATE_ENV_URL} ${ADK_WEB_IMAGE} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
 
 BASE_MANIFESTS=(
-  "${SCRIPT_DIR}/00-namespace-and-pool.yaml"
+  "${SCRIPT_DIR}/00-namespace.yaml"
 )
+SHARED_LIBRECHAT_BASE="${REPO_ROOT}/shared/frontends/librechat/base.yaml"
+SHARED_KAGENT_VALUES="${REPO_ROOT}/shared/frontends/kagent/values-base.yaml"
 
 if [[ "${MODE}" == "dry-run" ]]; then
   for m in "${BASE_MANIFESTS[@]}"; do
     printf '%s\n' "---" "# Rendered: $(basename "${m}")"
-    render_file "${m}"
+    render_template "${m}" "${VARS}"
   done
   case "${FRONTEND}" in
-    librechat)
-      printf '%s\n' "---" "# Rendered: 01-librechat.yaml"
-      render_file "${SCRIPT_DIR}/01-librechat.yaml"
-      ;;
     adk-web)
       printf '%s\n' "---" "# Rendered: frontends/adk-web/adk-web.yaml"
-      render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml"
+      render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}"
       ;;
     kagent)
+      printf '%s\n' "---" "# Rendered: shared/frontends/kagent/values-base.yaml"
+      render_template "${SHARED_KAGENT_VALUES}" "${VARS}"
       printf '%s\n' "---" "# Rendered: frontends/kagent/values.yaml"
-      render_file "${DEMO_DIR}/frontends/kagent/values.yaml"
+      render_template "${DEMO_DIR}/frontends/kagent/values.yaml" "${VARS}"
       printf '%s\n' "---" "# Rendered: frontends/kagent/kagent-topo2-agent.yaml"
-      render_file "${DEMO_DIR}/frontends/kagent/kagent-topo2-agent.yaml"
+      render_template "${DEMO_DIR}/frontends/kagent/kagent-topo2-agent.yaml" "${VARS}"
+      ;;
+    librechat)
+      printf '%s\n' "---" "# Rendered: frontends/librechat/librechat-config.yaml"
+      render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}"
+      printf '%s\n' "---" "# Rendered: shared/frontends/librechat/base.yaml"
+      render_template "${SHARED_LIBRECHAT_BASE}" "${VARS}"
       ;;
   esac
   exit 0
 fi
 
-if ! command -v kubectl >/dev/null 2>&1; then
-  echo "ERROR: required command 'kubectl' not found in PATH" >&2
-  exit 1
-fi
+require_cmd kubectl
 
 KCTL=(kubectl)
 if [[ -n "${KUBE_CONTEXT}" ]]; then
@@ -145,37 +144,29 @@ if [[ -n "${KUBE_CONTEXT}" ]]; then
 fi
 
 if [[ "${MODE}" == "teardown" ]]; then
-  echo "==> Removing Topology 2 frontend (${FRONTEND}) and pool resources from ${NAMESPACE}..."
+  echo "==> Removing Topology 2 frontend (${FRONTEND}) and namespace resources from ${NAMESPACE}..."
   case "${FRONTEND}" in
-    librechat)
-      render_file "${SCRIPT_DIR}/01-librechat.yaml" | "${KCTL[@]}" delete --ignore-not-found=true -f -
-      ;;
     adk-web)
-      render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" | "${KCTL[@]}" delete --ignore-not-found=true -f -
+      render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
       ;;
     kagent)
-      render_file "${DEMO_DIR}/frontends/kagent/kagent-topo2-agent.yaml" | "${KCTL[@]}" delete --ignore-not-found=true -f -
-      if command -v helm >/dev/null 2>&1; then
-        helm_args=(--namespace "${KAGENT_NAMESPACE}")
-        if [[ -n "${KUBE_CONTEXT}" ]]; then
-          helm_args+=(--kube-context "${KUBE_CONTEXT}")
-        fi
-        helm "${helm_args[@]}" uninstall kagent >/dev/null 2>&1 || true
-      fi
+      render_template "${DEMO_DIR}/frontends/kagent/kagent-topo2-agent.yaml" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
+      uninstall_kagent_helm --namespace "${KAGENT_NAMESPACE}" --kube-context "${KUBE_CONTEXT}"
+      ;;
+    librechat)
+      render_template "${SHARED_LIBRECHAT_BASE}" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
+      render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
       ;;
   esac
   for m in "${BASE_MANIFESTS[@]}"; do
-    render_file "${m}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
+    render_template "${m}" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
   done
   exit 0
 fi
 
 if [[ "${FRONTEND}" == "adk-web" && "${SKIP_BUILD}" != "true" ]]; then
   echo "==> [1/3] Building and pushing ADK Web frontend image (${ADK_WEB_IMAGE})"
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "ERROR: docker not found in PATH (pass --skip-build if image already exists)" >&2
-    exit 1
-  fi
+  require_cmd docker
   (
     cd "${DEMO_DIR}"
     docker build -t "${ADK_WEB_IMAGE}" frontends/adk-web
@@ -185,8 +176,8 @@ else
   echo "==> [1/3] Skipping container build (zero custom Go services; FRONTEND=${FRONTEND})"
 fi
 
-echo "==> [2/3] Applying namespace and fixed-capacity gVisor WorkerPool (${NAMESPACE})"
-render_file "${SCRIPT_DIR}/00-namespace-and-pool.yaml" | "${KCTL[@]}" apply -f -
+echo "==> [2/3] Applying namespace (${NAMESPACE})"
+render_template "${SCRIPT_DIR}/00-namespace.yaml" "${VARS}" | "${KCTL[@]}" apply -f -
 
 if ! "${KCTL[@]}" -n ate-env get svc ate-env-api >/dev/null 2>&1; then
   echo "WARNING: svc/ate-env-api not found in namespace 'ate-env'. Ensure upstream agent-substrate/env is deployed and reachable at ${ATE_ENV_URL}, and create env '${ENV_ID}' via 'ate-env create ${ENV_ID}'." >&2
@@ -197,38 +188,31 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 case "${FRONTEND}" in
-  librechat)
-    render_file "${SCRIPT_DIR}/01-librechat.yaml" | "${KCTL[@]}" apply -f -
-    "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/librechat-mongodb --timeout=180s
-    "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/librechat-topo2 --timeout=180s
-    echo "==> LibreChat ready. Expose locally with:"
-    echo "    kubectl -n ${NAMESPACE} port-forward svc/librechat-topo2 3080:3080"
-    ;;
   adk-web)
-    render_file "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" | "${KCTL[@]}" apply -f -
+    render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}" | "${KCTL[@]}" apply -f -
     "${KCTL[@]}" -n "${ADK_NAMESPACE}" rollout status deployment/topo2-adk-web --timeout=300s
     echo "==> ADK Web ready. Expose locally with:"
     echo "    kubectl -n ${ADK_NAMESPACE} port-forward svc/topo2-adk-web 8000:8000"
     ;;
   kagent)
-    if ! command -v helm >/dev/null 2>&1; then
-      echo "ERROR: FRONTEND=kagent requires 'helm' in PATH" >&2
-      exit 1
-    fi
-    render_file "${DEMO_DIR}/frontends/kagent/values.yaml" > "${TMP_DIR}/kagent-values.yaml"
-    helm_ctx=()
-    if [[ -n "${KUBE_CONTEXT}" ]]; then
-      helm_ctx=(--kube-context "${KUBE_CONTEXT}")
-    fi
-    if ! "${KCTL[@]}" get crd agents.kagent.dev >/dev/null 2>&1; then
-      helm "${helm_ctx[@]}" upgrade --install kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds \
-        --version "${KAGENT_VERSION}" --namespace "${KAGENT_NAMESPACE}" --create-namespace
-    fi
-    helm "${helm_ctx[@]}" upgrade --install kagent oci://ghcr.io/kagent-dev/kagent/helm/kagent \
-      --version "${KAGENT_VERSION}" --namespace "${KAGENT_NAMESPACE}" --create-namespace \
-      -f "${TMP_DIR}/kagent-values.yaml" --wait --timeout 5m
-    render_file "${DEMO_DIR}/frontends/kagent/kagent-topo2-agent.yaml" | "${KCTL[@]}" apply -f -
+    render_template "${SHARED_KAGENT_VALUES}" "${VARS}" > "${TMP_DIR}/kagent-values-base.yaml"
+    render_template "${DEMO_DIR}/frontends/kagent/values.yaml" "${VARS}" > "${TMP_DIR}/kagent-values.yaml"
+    install_kagent_helm \
+      --namespace "${KAGENT_NAMESPACE}" \
+      --version "${KAGENT_VERSION}" \
+      --kube-context "${KUBE_CONTEXT}" \
+      -f "${TMP_DIR}/kagent-values-base.yaml" \
+      -f "${TMP_DIR}/kagent-values.yaml"
+    render_template "${DEMO_DIR}/frontends/kagent/kagent-topo2-agent.yaml" "${VARS}" | "${KCTL[@]}" apply -f -
     echo "==> kagent ready. Expose locally with:"
     echo "    kubectl -n ${KAGENT_NAMESPACE} port-forward svc/kagent-ui 8082:8080"
+    ;;
+  librechat)
+    render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}" | "${KCTL[@]}" apply -f -
+    render_template "${SHARED_LIBRECHAT_BASE}" "${VARS}" | "${KCTL[@]}" apply -f -
+    "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/mongodb --timeout=180s
+    "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/librechat --timeout=180s
+    echo "==> LibreChat ready. Expose locally with:"
+    echo "    kubectl -n ${NAMESPACE} port-forward svc/librechat 3080:3080"
     ;;
 esac

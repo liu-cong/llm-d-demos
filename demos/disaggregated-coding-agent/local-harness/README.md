@@ -1,14 +1,14 @@
 # Stage 1: Local Native CLI Harness -> Remote Cloud Sandbox (`ate-env`)
 
-Run any unmodified local coding CLI (**OpenCode** or **Codex CLI**) on your developer workstation with **zero web UI** and **zero custom bridges** while offloading:
+Run an unmodified local coding CLI (**Codex CLI** or **OpenCode**) on your developer workstation with **zero web UI** and **zero custom bridges** while offloading:
 
 - **LLM inference** directly to `agent-substrate-epp` (`http://127.0.0.1:18080/v1` via `kubectl port-forward`).
 - **Tool execution** over native Streamable HTTP MCP directly to `ate-env-api` (`http://127.0.0.1:18081/v1alpha/envs/${ENV_ID}/mcp`), which executes `shell`, `read_file`, and `write_file` inside an isolated Agent Substrate gVisor sandbox (`ate-env-guest`).
 
 ## Files
 
-- `opencode.json`: Drop-in OpenCode config pointing OpenAI inference at `http://127.0.0.1:18080/v1` and remote MCP (`"type": "remote"`) at `http://127.0.0.1:18081/v1alpha/envs/topo2-sandbox/mcp`.
-- `codex-config.toml`: Drop-in Codex CLI config pointing OpenAI inference at `http://127.0.0.1:18080/v1` and remote MCP (`url = ...`) at `http://127.0.0.1:18081/v1alpha/envs/topo2-sandbox/mcp`.
+- `codex-config.toml`: Drop-in Codex CLI config pointing OpenAI inference at `http://127.0.0.1:18080/v1` (`env_key = "TOPO2_API_KEY"`) and remote MCP (`url = ...`) at `http://127.0.0.1:18081/v1alpha/envs/topo2-sandbox/mcp`.
+- `opencode.json`: Drop-in OpenCode config pointing OpenAI inference at `http://127.0.0.1:18080/v1` (`apiKey: "{env:TOPO2_API_KEY}"`) and remote MCP (`"type": "remote"`) at `http://127.0.0.1:18081/v1alpha/envs/topo2-sandbox/mcp`.
 
 ## Quickstart
 
@@ -28,9 +28,9 @@ curl -fsS -X POST "http://127.0.0.1:18081/v1alpha/envs/${ENV_ID:-topo2-sandbox}/
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
-# 4. Launch OpenCode or Codex CLI from local-harness/
+# 4. Export TOPO2_API_KEY and launch Codex CLI or OpenCode from local-harness/
 export TOPO2_API_KEY="topo2-local-dev"
-opencode
-# or:
 codex -c "$(cat codex-config.toml)"
+# or:
+opencode
 ```
