@@ -1152,16 +1152,26 @@ async def main_async(args: argparse.Namespace) -> int:
     connector = aiohttp.TCPConnector(limit=128)
     async with aiohttp.ClientSession(connector=connector) as sess:
         # Fail-hard upfront health checks across all real Topology 2 services.
+        health_by_service: dict[str, dict[str, Any]] = {}
         for name, url in [
             ("xplane", f"{XPLANE_ADMIN_URL}/healthz"),
             ("infer-gateway", f"{INFER_GATEWAY_URL}/healthz"),
             ("tool-executor", f"{TOOL_EXECUTOR_URL}/healthz"),
         ]:
             h = await get_json(sess, url)
+            health_by_service[name] = h
             print(f"[health] {name}: {h}", flush=True)
 
         pubsub_summary: dict[str, Any] | None = None
-        if not args.skip_pubsub_check:
+        gw_health = health_by_service.get("infer-gateway") or {}
+        if args.skip_pubsub_check:
+            print("[Pub/Sub E2E] Skipping (--skip-pubsub-check; infer-gateway uses direct-stream)", flush=True)
+        elif not gw_health.get("pubsub_enabled"):
+            print(
+                "[Pub/Sub E2E] Skipping (infer-gateway /healthz does not advertise pubsub_enabled; only direct-stream is supported)",
+                flush=True,
+            )
+        else:
             pubsub_summary = await run_pubsub_verification(
                 sess=sess,
                 cb=cb,
@@ -1221,7 +1231,7 @@ async def main_async(args: argparse.Namespace) -> int:
     return 0
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Live GKE Topology 2 Benchmark Suite")
     p.add_argument("--concurrencies", default="4,8,12", help="Comma-separated concurrency sweep")
     p.add_argument(
@@ -1233,14 +1243,26 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--turn-timeout-s", type=float, default=120.0, help="Timeout per async infer/tool wait")
     p.add_argument("--pubsub-requests", type=int, default=6, help="Number of E2E Pub/Sub verification requests")
     p.add_argument("--pubsub-concurrency", type=int, default=3, help="Concurrency for E2E Pub/Sub check")
-    p.add_argument("--skip-pubsub-check", action="store_true", help="Skip Part 1 llm-d-async Pub/Sub check")
+    p.add_argument(
+        "--skip-pubsub-check",
+        dest="skip_pubsub_check",
+        action="store_true",
+        default=True,
+        help="Skip legacy llm-d-async Pub/Sub check (default: skipped; infer-gateway supports direct-stream only)",
+    )
+    p.add_argument(
+        "--run-pubsub-check",
+        dest="skip_pubsub_check",
+        action="store_false",
+        help="Attempt legacy llm-d-async Pub/Sub check (auto-skips if infer-gateway lacks pubsub_enabled)",
+    )
     p.add_argument("--vllm-ips", default=",".join(DEFAULT_VLLM_IPS), help="Comma-separated vLLM pod IPs")
     p.add_argument(
         "--output",
         default="/tmp/live_gke_topo2_results.json",
         help="Output JSON path for benchmark results",
     )
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 if __name__ == "__main__":

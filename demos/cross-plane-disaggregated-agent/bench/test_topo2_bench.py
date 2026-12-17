@@ -5,9 +5,13 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import pathlib
+import sys
+import types
 import unittest
+from unittest import mock
 
 BENCH_DIR = pathlib.Path(__file__).resolve().parent
 RESULTS_JSON = BENCH_DIR / "results" / "live_gke_topo2_results.json"
@@ -71,6 +75,29 @@ class TestTopo2BenchArtifacts(unittest.TestCase):
             raw = path.read_bytes()
             self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"), f"invalid PNG header: {path}")
             self.assertGreater(len(raw), 10240)
+
+
+    def test_parse_args_skips_pubsub_by_default(self) -> None:
+        fake_aiohttp = types.ModuleType("aiohttp")
+        fake_aiohttp.web = types.ModuleType("aiohttp.web")
+        fake_aiohttp.ClientSession = object
+        fake_aiohttp.ClientTimeout = object
+        fake_aiohttp.TCPConnector = object
+        with mock.patch.dict(
+            sys.modules,
+            {"aiohttp": fake_aiohttp, "aiohttp.web": fake_aiohttp.web},
+        ):
+            spec = importlib.util.spec_from_file_location("bench_runner_test", BENCH_SCRIPT)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["bench_runner_test"] = mod
+            try:
+                spec.loader.exec_module(mod)
+                self.assertTrue(mod.parse_args([]).skip_pubsub_check)
+                self.assertTrue(mod.parse_args(["--skip-pubsub-check"]).skip_pubsub_check)
+                self.assertFalse(mod.parse_args(["--run-pubsub-check"]).skip_pubsub_check)
+            finally:
+                sys.modules.pop("bench_runner_test", None)
 
 
 if __name__ == "__main__":

@@ -67,7 +67,7 @@ ATEAPI_BRIDGE_IMAGE="${ATEAPI_BRIDGE_IMAGE:-${IMAGE_REGISTRY}/ateapi-http-bridge
 BENCH_DRIVER_IMAGE="${BENCH_DRIVER_IMAGE:-${IMAGE_REGISTRY}/topo2-bench-driver:${IMAGE_TAG}}"
 ATEWORKER_GVISOR_IMAGE="${ATEWORKER_GVISOR_IMAGE:-ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.0}"
 
-TRACELAB_DATASET_FILE="${TRACELAB_DATASET_FILE:-data/replay_sessions.jsonl}"
+TRACELAB_DATASET_FILE="${TRACELAB_DATASET_FILE:-${DEMO_DIR}/data/replay_sessions.jsonl}"
 KUBECTL_ATE="${KUBECTL_ATE:-$(command -v kubectl-ate || echo "kubectl-ate")}"
 
 MODE="apply"
@@ -207,19 +207,21 @@ if [[ "${MODE}" == "teardown" ]]; then
 fi
 
 if [[ "${SKIP_BUILD}" != "true" ]]; then
-  echo "==> Building and pushing Part 2 Go service images to ${IMAGE_REGISTRY} (tag=${IMAGE_TAG})"
+  echo "==> Building and pushing Part 2 Go service & bench-driver images to ${IMAGE_REGISTRY} (tag=${IMAGE_TAG})"
   require_cmd docker
   (
     cd "${REPO_ROOT}"
     docker build -f demos/cross-plane-disaggregated-agent/exec-actor/Dockerfile -t "${EXEC_ACTOR_IMAGE}" .
     docker build -f demos/cross-plane-disaggregated-agent/tool-executor/Dockerfile -t "${TOOL_EXECUTOR_IMAGE}" .
     docker build -f demos/cross-plane-disaggregated-agent/infer-gateway/Dockerfile -t "${INFER_GATEWAY_IMAGE}" .
+    docker build -f demos/cross-plane-disaggregated-agent/bench/Dockerfile -t "${BENCH_DRIVER_IMAGE}" .
     docker push "${EXEC_ACTOR_IMAGE}"
     docker push "${TOOL_EXECUTOR_IMAGE}"
     docker push "${INFER_GATEWAY_IMAGE}"
+    docker push "${BENCH_DRIVER_IMAGE}"
   )
 else
-  echo "==> Skipping Part 2 Go image build/push (--skip-build)"
+  echo "==> Skipping Part 2 image build/push (--skip-build)"
 fi
 
 if [[ "${OVERLAY_ONLY}" != "true" ]]; then
@@ -295,16 +297,23 @@ bindings:
       - user:system:serviceaccount:${NAMESPACE}:tool-executor
       - user:system:serviceaccount:${NAMESPACE}:bench-driver
 EOF
-  "${KATE[@]}" delete access-policy default -a "${ATESPACE}" >/dev/null 2>&1 || true
+  "${KATE[@]}" delete access-policy -a "${ATESPACE}" >/dev/null 2>&1 || true
   "${KATE[@]}" create access-policy -a "${ATESPACE}" -f "${TMP_ATE_DIR}/access-policy.yaml"
 
+  ACTOR_TEMPLATE_IMAGE="${EXEC_ACTOR_IMAGE}"
+  if [[ "${ACTOR_TEMPLATE_IMAGE}" != *@sha256:* ]] && command -v docker >/dev/null 2>&1; then
+    RESOLVED_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${ACTOR_TEMPLATE_IMAGE}" 2>/dev/null || true)"
+    if [[ "${RESOLVED_DIGEST}" == *@sha256:* ]]; then
+      ACTOR_TEMPLATE_IMAGE="${RESOLVED_DIGEST}"
+    fi
+  fi
   cat > "${TMP_ATE_DIR}/actor-template.json" <<EOF
 {
   "metadata": {"atespace": "${ATESPACE}", "name": "${ACTOR_TEMPLATE}"},
   "workerSelector": {"matchLabels": {"workload": "${ATESPACE}"}},
   "containers": [{
     "name": "exec-actor",
-    "image": "${EXEC_ACTOR_IMAGE}",
+    "image": "${ACTOR_TEMPLATE_IMAGE}",
     "env": [
       {"name": "EXEC_ACTOR_ADDR", "value": ":80"},
       {"name": "EXEC_ACTOR_READY_ADDR", "value": ":8081"},
@@ -326,9 +335,11 @@ EOF
   if "${KATE[@]}" get actor-template -a "${ATESPACE}" "${ACTOR_TEMPLATE}" >/dev/null 2>&1; then
     echo "    [ok] ActorTemplate ${ATESPACE}/${ACTOR_TEMPLATE} already registered"
   else
-    "${KATE[@]}" create actor-template -a "${ATESPACE}" -f "${TMP_ATE_DIR}/actor-template.json"
+    "${KATE[@]}" create actor-template -f "${TMP_ATE_DIR}/actor-template.json"
   fi
   rm -rf "${TMP_ATE_DIR}"
+else
+  echo "WARNING: kubectl-ate not found; skipping atespace/${ATESPACE} and ActorTemplate/${ACTOR_TEMPLATE} registration" >&2
 fi
 
 render_template "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml" "${VARS}" | "${KCTL[@]}" apply -f -

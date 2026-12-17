@@ -33,7 +33,8 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
 | `deploy/00-pools-and-bench-driver.yaml` | Fixed 4-slot `topo2-gvisor-pool` (`workload: ${ATESPACE}`), `topo2-stateless-pool`, and SPIFFE mTLS `bench-driver` | Part 2 overlay |
 | `deploy/01-xplane-o1-o4-overlay.yaml` | `infer-gateway`, `tool-executor`, `xplane` (`ateapi-http-bridge` + `xplane`), and `ConfigMap/xplane-o1-o4-arms` | Part 2 overlay |
 | `deploy/deploy.sh` | Unified deploy/dry-run/teardown CLI (`--base-dir`, `--frontend`, `--with-base`, `--overlay-only`, `--patch-atenet-router`) | Part 2 overlay |
-| `bench/`, `docs/images/` | 12-cell GKE benchmark runner, `unittest` suite, measured JSON (`bench/results/`), chart generator, and PNGs (`docs/images/`) | Benchmarks & docs |
+| `bench/`, `docs/images/` | 12-cell GKE benchmark runner, `bench/Dockerfile` (`topo2-bench-driver`), `unittest` suite, measured JSON (`bench/results/`), chart generator, and PNGs (`docs/images/`) | Benchmarks & docs |
+| `data/replay_sessions.jsonl` | Sanitized sample TraceLab v0.0.2 replay corpus mounted into `ConfigMap/tracelab-replay-dataset` by default | Part 2 overlay |
 | `../../shared/deploy/lib.sh` | Shared `require_frontend`, `normalize_image_registry`, `render_template`, and `sync_tracelab_configmap` helpers | Shared (`../../shared/`) |
 | `../../shared/go/tracelab/` | Shared TraceLab v0.0.2 JSONL loader, analytical LLM model, tool classifier, and quantile estimator | Shared (`../../shared/`) |
 | `../../shared/docs/upstream-prerequisites.md` | Canonical upstream `llm-d`, `substrate`, `substrate-gke`, and `ate-env` setup guide | Shared (`../../shared/`) |
@@ -57,9 +58,18 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
    --ingress-allowed-spiffe-ids="spiffe://cluster.local/ns/${NAMESPACE}/sa/tool-executor,spiffe://cluster.local/ns/${NAMESPACE}/sa/bench-driver"
    ```
    (Or pass `--patch-atenet-router` to `deploy/deploy.sh` as an explicit opt-in to patch `ate-system/deploy/atenet-router` directly.)
-3. Provide a local TraceLab dataset file (`TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` or `.jsonl.gz`, compressed `<= 700000` bytes) or pre-create `ConfigMap/tracelab-replay-dataset` in `${NAMESPACE}`. `sync_tracelab_configmap` fails hard if neither exists.
-4. When deploying with Part 1 base (`make deploy`), ensure `demos/disaggregated-coding-agent/` is present at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`) and pass `FRONTEND=<adk-web|kagent|librechat>` explicitly (no default). For Part 2 standalone, use `make deploy-overlay` (`--overlay-only`).
-5. Configure `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (defaults to `topo2-agent`):
+3. **TraceLab dataset (`TRACELAB_DATASET_FILE`):** `deploy/deploy.sh` defaults `TRACELAB_DATASET_FILE` to the bundled sample [`data/replay_sessions.jsonl`](data/replay_sessions.jsonl). To override with a larger TraceLab v0.0.2 corpus, set `TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` (or `.jsonl.gz`, compressed `<= 700000` bytes) or pre-create `ConfigMap/tracelab-replay-dataset` in `${NAMESPACE}`; `sync_tracelab_configmap` fails hard if the file is missing or exceeds 700 KB.
+4. **Container images (4 built from this repo + 2 companion images):**
+   - **Built & pushed automatically by `deploy/deploy.sh`** (unless `--skip-build` is passed; manual build context is the **repository root** `llm-d-demos/`):
+     - `EXEC_ACTOR_IMAGE` (`${IMAGE_REGISTRY}/topo2-exec-actor:${IMAGE_TAG}`, from `exec-actor/Dockerfile`; `deploy/deploy.sh` resolves its `@sha256` digest via `docker inspect` for `ActorTemplate`)
+     - `TOOL_EXECUTOR_IMAGE` (`${IMAGE_REGISTRY}/topo2-tool-executor:${IMAGE_TAG}`, from `tool-executor/Dockerfile`)
+     - `INFER_GATEWAY_IMAGE` (`${IMAGE_REGISTRY}/topo2-infer-gateway:${IMAGE_TAG}`, from `infer-gateway/Dockerfile`)
+     - `BENCH_DRIVER_IMAGE` (`${IMAGE_REGISTRY}/topo2-bench-driver:${IMAGE_TAG}`, from `bench/Dockerfile`)
+   - **Companion images to supply in `${IMAGE_REGISTRY}`** (or override via env vars before running `deploy/deploy.sh`):
+     - `XPLANE_IMAGE` (default `${IMAGE_REGISTRY}/xplane:${IMAGE_TAG}`): cross-plane orchestrator image supporting `--infer-mode=async-gateway`, `--actor-backend=tool-executor`, `--kv-backend=session-control`, `--addr=:8080`, `--admin-addr=:9090`, and `--o1-actor-suspend`..`--o6-session-kv-prewarm`.
+     - `ATEAPI_BRIDGE_IMAGE` (default `${IMAGE_REGISTRY}/ateapi-http-bridge:${IMAGE_TAG}`): Agent Substrate HTTP-to-gRPC bridge sidecar listening on `--addr=:8089`, forwarding `POST /v1/atespaces/{as}/actors/{name}/{suspend,resume}` to `--endpoint=${ATE_API_ENDPOINT}` (`api.ate-system.svc:443`) using `--token-file=/var/run/ate/token`, and serving `GET /healthz`.
+5. When deploying with Part 1 base (`make deploy`), ensure `demos/disaggregated-coding-agent/` is present at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`) and pass `FRONTEND=<adk-web|kagent|librechat>` explicitly (no default). For Part 2 standalone, use `make deploy-overlay` (`--overlay-only`).
+6. Configure `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (defaults to `topo2-agent`):
    ```bash
    export CLUSTER_NAME="your-gke-cluster"
    export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
@@ -82,7 +92,12 @@ make -C demos/cross-plane-disaggregated-agent deploy FRONTEND=adk-web
 make -C demos/cross-plane-disaggregated-agent deploy-overlay
 
 # Run the live 12-cell fixed-capacity benchmark inside bench-driver
+# Option A: via Makefile (copies kubectl-ate and run_live_gke_topo2_bench.py into bench-driver and runs via kubectl exec)
+make -C demos/cross-plane-disaggregated-agent benchmark NAMESPACE="${NAMESPACE}" VLLM_POD_IPS="<vllm-pod-ip-1>,<vllm-pod-ip-2>"
+
+# Option B: manual kubectl cp + kubectl exec inside bench-driver
 POD=$(kubectl -n "${NAMESPACE}" get pod -l app=bench-driver -o jsonpath='{.items[0].metadata.name}')
+kubectl -n "${NAMESPACE}" cp "$(command -v kubectl-ate)" "${POD}:/tmp/kubectl-ate"
 kubectl -n "${NAMESPACE}" cp demos/cross-plane-disaggregated-agent/bench/run_live_gke_topo2_bench.py \
   "${POD}:/tmp/run_live_gke_topo2_bench.py"
 kubectl -n "${NAMESPACE}" exec "${POD}" -- \
@@ -91,7 +106,7 @@ kubectl -n "${NAMESPACE}" exec "${POD}" -- \
   --output /tmp/live_gke_topo2_results.json
 ```
 
-> **Note:** Set `KUBECTL_ATE_BIN` in the `bench-driver` environment (default `/tmp/kubectl-ate`) if `kubectl-ate` is installed at a different path inside the pod.
+> **Note:** `run_live_gke_topo2_bench.py` skips the legacy Pub/Sub check by default (`--skip-pubsub-check`) because `infer-gateway` only supports `direct-stream`. Set `KUBECTL_ATE_BIN` in the `bench-driver` environment (default `/tmp/kubectl-ate`) if `kubectl-ate` is copied to a different path inside the pod.
 
 ### Measured 12-Cell Fixed-Capacity Results (`bench/results/live_gke_topo2_results.json`)
 
