@@ -5,22 +5,45 @@
 #
 # Deploys the custom Go cross-plane services (infer-gateway, tool-executor,
 # exec-actor), xplane orchestrator (ServiceAccount, Deployment, Service),
-# cross-plane O1-O4 optimization overlay, topo2-stateless-pool, and
-# bench-driver, optionally layering on top of ../disaggregated-coding-agent/.
+# cross-plane O1-O4 optimization overlay, fixed 4-slot topo2-gvisor-pool,
+# topo2-stateless-pool, and bench-driver, optionally layering on top of
+# ../disaggregated-coding-agent/.
 #
 # Supports:
-#   --base-dir <path>                     Path to Part 1 base demo (default: ../disaggregated-coding-agent)
-#   --frontend librechat|adk-web|kagent   Frontend passed to base demo (default: librechat)
-#   --skip-base                           Deploy Part 2 services/overlay without running Part 1 base deploy
-#   --include-base                        In --dry-run, also render Part 1 base manifests if present
-#   --skip-build                          Skip building/pushing Go container images
-#   --dry-run                             Render manifests offline and verify variables
-#   --teardown                            Remove Part 2 resources (add --teardown-base for Part 1)
+#   --base-dir <path>                      Path to Part 1 base demo (default: ../disaggregated-coding-agent)
+#   --frontend <adk-web|kagent|librechat>  Frontend passed to Part 1 base (required when base is invoked; no default)
+#   --with-base                            In --dry-run / --teardown, also render or tear down Part 1 base
+#   --overlay-only                         Deploy Part 2 overlay without invoking Part 1 base deploy
+#   --skip-build                           Skip building/pushing Go container images
+#   --patch-atenet-router                  Opt-in: patch ate-system/deploy/atenet-router SPIFFE allowlist directly
+#   --dry-run                              Render manifests offline and verify variables
+#   --teardown                             Remove Part 2 resources (add --with-base --frontend ... for Part 1)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEMO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${DEMO_DIR}/../.." && pwd)"
 BASE_DIR="${BASE_DIR:-${DEMO_DIR}/../disaggregated-coding-agent}"
+
+# shellcheck source=../../shared/deploy/lib.sh
+source "${REPO_ROOT}/shared/deploy/lib.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: deploy/deploy.sh [options]
+
+Options:
+  --base-dir <path>                      Path to Part 1 base demo (default: ../disaggregated-coding-agent)
+  --frontend <adk-web|kagent|librechat>  Frontend for Part 1 base (required when Part 1 base is invoked; no default)
+  --with-base                            In --dry-run or --teardown, also include Part 1 base (requires --frontend)
+  --overlay-only                         Deploy Part 2 services/overlay only without invoking Part 1 base
+  --skip-build                           Skip building/pushing Part 2 Go container images
+  --patch-atenet-router                  Opt-in: patch ate-system/deploy/atenet-router SPIFFE allowlist directly
+  --dry-run                              Render manifests offline and verify template variables
+  --teardown                             Delete Part 2 resources (combine with --with-base --frontend <...> for Part 1)
+  -h, --help                             Show this usage message
+EOF
+}
 
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
 NAMESPACE="${NAMESPACE:-topo2-agent}"
@@ -28,13 +51,13 @@ ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 ATESPACE="${ATESPACE:-topo2-agent}"
 ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-topo2-exec-actor}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
-FRONTEND="${FRONTEND:-librechat}"
+FRONTEND="${FRONTEND:-}"
 
 EPP_URL="${EPP_URL:-http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80}"
 ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
 
-IMAGE_REGISTRY="${IMAGE_REGISTRY:-${IMAGE_REPO:-your-registry.example.com/your-project/llmd-demos}}"
+normalize_image_registry "your-registry.example.com/your-project/llmd-demos"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 EXEC_ACTOR_IMAGE="${EXEC_ACTOR_IMAGE:-${IMAGE_REGISTRY}/topo2-exec-actor:${IMAGE_TAG}}"
 TOOL_EXECUTOR_IMAGE="${TOOL_EXECUTOR_IMAGE:-${IMAGE_REGISTRY}/topo2-tool-executor:${IMAGE_TAG}}"
@@ -42,15 +65,16 @@ INFER_GATEWAY_IMAGE="${INFER_GATEWAY_IMAGE:-${IMAGE_REGISTRY}/topo2-infer-gatewa
 XPLANE_IMAGE="${XPLANE_IMAGE:-${IMAGE_REGISTRY}/xplane:${IMAGE_TAG}}"
 ATEAPI_BRIDGE_IMAGE="${ATEAPI_BRIDGE_IMAGE:-${IMAGE_REGISTRY}/ateapi-http-bridge:${IMAGE_TAG}}"
 BENCH_DRIVER_IMAGE="${BENCH_DRIVER_IMAGE:-${IMAGE_REGISTRY}/topo2-bench-driver:${IMAGE_TAG}}"
+ATEWORKER_GVISOR_IMAGE="${ATEWORKER_GVISOR_IMAGE:-ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.0}"
 
 TRACELAB_DATASET_FILE="${TRACELAB_DATASET_FILE:-data/replay_sessions.jsonl}"
 KUBECTL_ATE="${KUBECTL_ATE:-$(command -v kubectl-ate || echo "kubectl-ate")}"
 
 MODE="apply"
-SKIP_BASE="false"
-INCLUDE_BASE="false"
-TEARDOWN_BASE="false"
+WITH_BASE="false"
+OVERLAY_ONLY="false"
 SKIP_BUILD="false"
+PATCH_ATENET_ROUTER="false"
 BASE_FLAGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -63,16 +87,12 @@ while [[ $# -gt 0 ]]; do
       MODE="teardown"
       shift
       ;;
-    --skip-base)
-      SKIP_BASE="true"
+    --with-base)
+      WITH_BASE="true"
       shift
       ;;
-    --include-base)
-      INCLUDE_BASE="true"
-      shift
-      ;;
-    --teardown-base)
-      TEARDOWN_BASE="true"
+    --overlay-only)
+      OVERLAY_ONLY="true"
       shift
       ;;
     --skip-build)
@@ -80,79 +100,91 @@ while [[ $# -gt 0 ]]; do
       BASE_FLAGS+=("$1")
       shift
       ;;
+    --patch-atenet-router)
+      PATCH_ATENET_ROUTER="true"
+      shift
+      ;;
     --base-dir)
-      if [[ $# -lt 2 ]]; then
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
         echo "ERROR: --base-dir requires a path" >&2
+        usage >&2
         exit 1
       fi
       BASE_DIR="$2"
       shift 2
       ;;
     --frontend)
-      if [[ $# -lt 2 ]]; then
-        echo "ERROR: --frontend requires a value (librechat|adk-web|kagent)" >&2
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
+        echo "ERROR: --frontend requires a value (adk-web|kagent|librechat)" >&2
+        usage >&2
         exit 1
       fi
       FRONTEND="$2"
       shift 2
       ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     *)
       echo "ERROR: unknown argument '$1'" >&2
+      usage >&2
       exit 1
       ;;
   esac
 done
 
+if [[ "${WITH_BASE}" == "true" && "${OVERLAY_ONLY}" == "true" ]]; then
+  echo "ERROR: --with-base and --overlay-only cannot be combined" >&2
+  usage >&2
+  exit 1
+fi
+
+NEEDS_BASE="false"
+if [[ "${MODE}" == "apply" && "${OVERLAY_ONLY}" != "true" ]]; then
+  NEEDS_BASE="true"
+elif [[ ( "${MODE}" == "dry-run" || "${MODE}" == "teardown" ) && "${WITH_BASE}" == "true" ]]; then
+  NEEDS_BASE="true"
+fi
+
+if [[ "${NEEDS_BASE}" == "true" ]]; then
+  require_frontend "${FRONTEND}" usage
+elif [[ -n "$(trim_ws "${FRONTEND}")" ]]; then
+  require_frontend "${FRONTEND}" usage
+fi
+
 export NAMESPACE ADK_NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
 export EPP_URL ATE_API_ENDPOINT ATENET_ADDR
-export EXEC_ACTOR_IMAGE TOOL_EXECUTOR_IMAGE INFER_GATEWAY_IMAGE XPLANE_IMAGE ATEAPI_BRIDGE_IMAGE BENCH_DRIVER_IMAGE
+export EXEC_ACTOR_IMAGE TOOL_EXECUTOR_IMAGE INFER_GATEWAY_IMAGE XPLANE_IMAGE ATEAPI_BRIDGE_IMAGE BENCH_DRIVER_IMAGE ATEWORKER_GVISOR_IMAGE
 
-VARS='${NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_BRIDGE_IMAGE} ${BENCH_DRIVER_IMAGE}'
-
-render_file() {
-  local src="$1"
-  local rendered
-  if command -v envsubst >/dev/null 2>&1; then
-    rendered="$(envsubst "${VARS}" < "${src}")"
-  else
-    rendered="$(python3 -c '
-import os, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-print(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), m.group(0)), text))
-' "${src}")"
-  fi
-  if grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}"; then
-    echo "ERROR: unresolved template variable(s) in $(basename "${src}"):" >&2
-    grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' <<< "${rendered}" >&2
-    exit 1
-  fi
-  printf '%s\n' "${rendered}"
-}
+VARS='${NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_BRIDGE_IMAGE} ${BENCH_DRIVER_IMAGE} ${ATEWORKER_GVISOR_IMAGE}'
 
 DELTA_MANIFESTS=(
-  "${SCRIPT_DIR}/00-stateless-pool-and-bench-driver.yaml"
+  "${SCRIPT_DIR}/00-pools-and-bench-driver.yaml"
   "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml"
 )
 
+invoke_base() {
+  # Never export Part 2's ATESPACE into Part 1's deploy script.
+  env -u ATESPACE "${BASE_DIR}/deploy/deploy.sh" "$@"
+}
+
 if [[ "${MODE}" == "dry-run" ]]; then
-  if [[ "${INCLUDE_BASE}" == "true" ]]; then
+  if [[ "${WITH_BASE}" == "true" ]]; then
     if [[ ! -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
-      echo "ERROR: --include-base requested but base script not found at ${BASE_DIR}/deploy/deploy.sh" >&2
+      echo "ERROR: --with-base requested but base script not found at ${BASE_DIR}/deploy/deploy.sh" >&2
       exit 1
     fi
-    "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --dry-run
+    invoke_base --frontend "${FRONTEND}" --dry-run
   fi
   for m in "${DELTA_MANIFESTS[@]}"; do
     printf '%s\n' "---" "# Rendered Part 2: $(basename "${m}")"
-    render_file "${m}"
+    render_template "${m}" "${VARS}"
   done
   exit 0
 fi
 
-if ! command -v kubectl >/dev/null 2>&1; then
-  echo "ERROR: required command 'kubectl' not found in PATH" >&2
-  exit 1
-fi
+require_cmd kubectl
 
 KCTL=(kubectl)
 if [[ -n "${KUBE_CONTEXT}" ]]; then
@@ -161,26 +193,27 @@ fi
 
 if [[ "${MODE}" == "teardown" ]]; then
   echo "==> Removing Part 2 cross-plane services, xplane, and benchmark resources from ${NAMESPACE}..."
-  render_file "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml" | "${KCTL[@]}" delete --ignore-not-found=true -f -
-  render_file "${SCRIPT_DIR}/00-stateless-pool-and-bench-driver.yaml" | "${KCTL[@]}" delete --ignore-not-found=true -f -
+  render_template "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
+  render_template "${SCRIPT_DIR}/00-pools-and-bench-driver.yaml" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
   "${KCTL[@]}" -n "${NAMESPACE}" delete configmap tracelab-replay-dataset --ignore-not-found=true
-  if [[ "${TEARDOWN_BASE}" == "true" && -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
-    "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --teardown
+  if [[ "${WITH_BASE}" == "true" ]]; then
+    if [[ ! -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
+      echo "ERROR: --with-base requested but base script not found at ${BASE_DIR}/deploy/deploy.sh" >&2
+      exit 1
+    fi
+    invoke_base --frontend "${FRONTEND}" --teardown
   fi
   exit 0
 fi
 
 if [[ "${SKIP_BUILD}" != "true" ]]; then
   echo "==> Building and pushing Part 2 Go service images to ${IMAGE_REGISTRY} (tag=${IMAGE_TAG})"
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "ERROR: docker not found in PATH (pass --skip-build if images already exist)" >&2
-    exit 1
-  fi
+  require_cmd docker
   (
-    cd "${DEMO_DIR}"
-    docker build -f exec-actor/Dockerfile -t "${EXEC_ACTOR_IMAGE}" .
-    docker build -f tool-executor/Dockerfile -t "${TOOL_EXECUTOR_IMAGE}" .
-    docker build -f infer-gateway/Dockerfile -t "${INFER_GATEWAY_IMAGE}" .
+    cd "${REPO_ROOT}"
+    docker build -f demos/cross-plane-disaggregated-agent/exec-actor/Dockerfile -t "${EXEC_ACTOR_IMAGE}" .
+    docker build -f demos/cross-plane-disaggregated-agent/tool-executor/Dockerfile -t "${TOOL_EXECUTOR_IMAGE}" .
+    docker build -f demos/cross-plane-disaggregated-agent/infer-gateway/Dockerfile -t "${INFER_GATEWAY_IMAGE}" .
     docker push "${EXEC_ACTOR_IMAGE}"
     docker push "${TOOL_EXECUTOR_IMAGE}"
     docker push "${INFER_GATEWAY_IMAGE}"
@@ -189,48 +222,28 @@ else
   echo "==> Skipping Part 2 Go image build/push (--skip-build)"
 fi
 
-if [[ "${SKIP_BASE}" != "true" ]]; then
+if [[ "${OVERLAY_ONLY}" != "true" ]]; then
   if [[ ! -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
-    echo "ERROR: base demo not found at ${BASE_DIR}. Pass --base-dir <path> or --skip-base." >&2
+    echo "ERROR: base demo not found at ${BASE_DIR}. Pass --base-dir <path> or --overlay-only." >&2
     exit 1
   fi
   echo "==> [1/4] Deploying Part 1 base Topology 2 stack from ${BASE_DIR} (frontend=${FRONTEND})"
-  "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" "${BASE_FLAGS[@]}"
+  invoke_base --frontend "${FRONTEND}" "${BASE_FLAGS[@]}"
 else
-  echo "==> [1/4] Skipping Part 1 base deployment (--skip-base); ensuring namespace ${NAMESPACE}"
+  echo "==> [1/4] Deploying Part 2 overlay only (--overlay-only); ensuring namespace ${NAMESPACE}"
   "${KCTL[@]}" create namespace "${NAMESPACE}" --dry-run=client -o yaml | "${KCTL[@]}" apply -f -
   "${KCTL[@]}" label namespace "${NAMESPACE}" ate.dev/api-access=true --overwrite
 fi
 
 echo "==> [2/4] Syncing TraceLab replay dataset ConfigMap in ${NAMESPACE}"
-if [[ -f "${TRACELAB_DATASET_FILE}" ]]; then
-  TMP_GZ_DIR="$(mktemp -d)"
-  trap 'rm -rf "${TMP_GZ_DIR}"' EXIT
-  GZ_FILE="${TMP_GZ_DIR}/replay_sessions.jsonl.gz"
-  if [[ "${TRACELAB_DATASET_FILE}" == *.gz ]]; then
-    cp "${TRACELAB_DATASET_FILE}" "${GZ_FILE}"
-  else
-    gzip -c -9 "${TRACELAB_DATASET_FILE}" > "${GZ_FILE}"
-  fi
-  "${KCTL[@]}" -n "${NAMESPACE}" create configmap tracelab-replay-dataset \
-    --from-file=replay_sessions.jsonl.gz="${GZ_FILE}" \
-    --dry-run=client -o yaml | "${KCTL[@]}" apply -f -
-else
-  if ! "${KCTL[@]}" -n "${NAMESPACE}" get configmap tracelab-replay-dataset >/dev/null 2>&1; then
-    echo "WARNING: ${TRACELAB_DATASET_FILE} not found; creating empty placeholder ConfigMap tracelab-replay-dataset" >&2
-    TMP_GZ_DIR="$(mktemp -d)"
-    trap 'rm -rf "${TMP_GZ_DIR}"' EXIT
-    printf '' | gzip -c > "${TMP_GZ_DIR}/replay_sessions.jsonl.gz"
-    "${KCTL[@]}" -n "${NAMESPACE}" create configmap tracelab-replay-dataset \
-      --from-file=replay_sessions.jsonl.gz="${TMP_GZ_DIR}/replay_sessions.jsonl.gz" \
-      --dry-run=client -o yaml | "${KCTL[@]}" apply -f -
-  fi
-fi
+sync_tracelab_configmap "${NAMESPACE}" "${TRACELAB_DATASET_FILE}" "${KCTL[@]}"
 
-echo "==> [3/4] Deploying topo2-stateless-pool (O3), bench-driver, and SPIFFE allowlist"
-render_file "${SCRIPT_DIR}/00-stateless-pool-and-bench-driver.yaml" | "${KCTL[@]}" apply -f -
+echo "==> [3/4] Deploying topo2-gvisor-pool, topo2-stateless-pool (O3), and bench-driver"
+render_template "${SCRIPT_DIR}/00-pools-and-bench-driver.yaml" "${VARS}" | "${KCTL[@]}" apply -f -
 
-python3 - "${KUBE_CONTEXT}" "${NAMESPACE}" <<'PY'
+if [[ "${PATCH_ATENET_ROUTER}" == "true" ]]; then
+  require_cmd python3
+  python3 - "${KUBE_CONTEXT}" "${NAMESPACE}" <<'PY'
 import json, subprocess, sys
 
 ctx, ns = sys.argv[1], sys.argv[2]
@@ -260,6 +273,9 @@ if changed:
     subprocess.check_call(base_cmd + ["-n", "ate-system", "patch", "deploy", "atenet-router", "--type=json", "-p", patch])
     subprocess.check_call(base_cmd + ["-n", "ate-system", "rollout", "status", "deploy/atenet-router", "--timeout=120s"])
 PY
+else
+  echo "==> Skipping direct ate-system/deploy/atenet-router patch (configure SPIFFE allowlist via upstream 'ate-setup --ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/${NAMESPACE}/sa/tool-executor,spiffe://cluster.local/ns/${NAMESPACE}/sa/bench-driver' or pass --patch-atenet-router)."
+fi
 
 echo "==> [4/4] Registering atespace/ActorTemplate and deploying infer-gateway, tool-executor, and xplane (O1-O4)"
 if command -v "${KUBECTL_ATE}" >/dev/null 2>&1 || [[ -x "${KUBECTL_ATE}" ]]; then
@@ -315,7 +331,7 @@ EOF
   rm -rf "${TMP_ATE_DIR}"
 fi
 
-render_file "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml" | "${KCTL[@]}" apply -f -
+render_template "${SCRIPT_DIR}/01-xplane-o1-o4-overlay.yaml" "${VARS}" | "${KCTL[@]}" apply -f -
 
 "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/topo2-stateless-pool --timeout=120s
 "${KCTL[@]}" -n "${NAMESPACE}" rollout status deployment/infer-gateway --timeout=180s

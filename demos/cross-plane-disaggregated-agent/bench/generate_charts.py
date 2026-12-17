@@ -3,8 +3,8 @@
 """Generate publication-grade charts directly from live GKE Topology 2 JSON.
 
 Outputs:
-  - bench/results/live_gke_topo2_capacity_sweep.png
-  - bench/results/live_gke_topo2_latency_and_planes.png
+  - docs/images/live_gke_topo2_capacity_sweep.png
+  - docs/images/live_gke_topo2_latency_and_planes.png
 
 All plotted values are loaded strictly from the live GKE benchmark JSON
 (zero hardcoded metrics, zero U+2014 em-dashes).
@@ -27,7 +27,7 @@ import numpy as np
 DEFAULT_RESULTS_PATH = (
     Path(__file__).resolve().parent / "results" / "live_gke_topo2_results.json"
 )
-DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "results"
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "images"
 
 ARM_ORDER = [
     ("baseline", "Baseline (Always-On)", "#64748b"),

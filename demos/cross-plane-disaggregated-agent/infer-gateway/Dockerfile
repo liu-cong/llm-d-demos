@@ -2,16 +2,17 @@
 # Multi-stage build for the Topology 2 Inference Gateway Adapter (bridging
 # callers to llm-d EPP / vLLM via SSE streaming and HTTP).
 #
-# Build from demos/cross-plane-disaggregated-agent/:
-#   docker build -f infer-gateway/Dockerfile \
+# Build from repository root:
+#   docker build -f demos/cross-plane-disaggregated-agent/infer-gateway/Dockerfile \
 #     -t "${IMAGE_REGISTRY}/topo2-infer-gateway:${IMAGE_TAG}" .
 FROM golang:1.23-alpine AS builder
 
 WORKDIR /src
-COPY go.mod ./
-COPY pkg ./pkg
-COPY infer-gateway ./infer-gateway
+COPY shared/go/tracelab ./shared/go/tracelab
+COPY demos/cross-plane-disaggregated-agent/go.mod ./demos/cross-plane-disaggregated-agent/
+COPY demos/cross-plane-disaggregated-agent/infer-gateway ./demos/cross-plane-disaggregated-agent/infer-gateway
 
+WORKDIR /src/demos/cross-plane-disaggregated-agent
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
     -o /out/infer-gateway \
     ./infer-gateway

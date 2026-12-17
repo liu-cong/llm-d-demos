@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-d-incubation/llm-d-demos/demos/cross-plane-disaggregated-agent/pkg/tracelab"
+	"github.com/llm-d-incubation/llm-d-demos/shared/go/tracelab"
 )
 
 func TestToolExecutorStatefulAndStatelessDispatchAndLifecycle(t *testing.T) {

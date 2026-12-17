@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Topology 2 Part 2 Cross-Plane Services & O1-O4 Optimization Overlay:
 # Deploys the custom Go cross-plane services (`infer-gateway`, `tool-executor`,
-# backed by `exec-actor` gVisor actors and `pkg/tracelab`) alongside `xplane`
+# backed by `exec-actor` gVisor actors and `shared/go/tracelab`) alongside `xplane`
 # (ServiceAccount, Deployment with ateapi-http-bridge + xplane, and Service on
 # :8080 data / :9090 admin / :8089 bridge) and enables:
 #   - O1: Actor Suspend on LLM wait (--o1-actor-suspend=true, --suspend-threshold-ms=500)

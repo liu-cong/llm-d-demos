@@ -65,12 +65,12 @@ class TestTopo2BenchArtifacts(unittest.TestCase):
             "live_gke_topo2_capacity_sweep.png",
             "live_gke_topo2_latency_and_planes.png",
         ):
-            for directory in (results_dir, docs_dir):
-                path = directory / name
-                self.assertTrue(path.is_file(), f"missing chart {path}")
-                raw = path.read_bytes()
-                self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"), f"invalid PNG header: {path}")
-                self.assertGreater(len(raw), 10240)
+            self.assertFalse((results_dir / name).exists(), f"duplicate chart should not exist in {results_dir / name}")
+            path = docs_dir / name
+            self.assertTrue(path.is_file(), f"missing chart {path}")
+            raw = path.read_bytes()
+            self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"), f"invalid PNG header: {path}")
+            self.assertGreater(len(raw), 10240)
 
 
 if __name__ == "__main__":

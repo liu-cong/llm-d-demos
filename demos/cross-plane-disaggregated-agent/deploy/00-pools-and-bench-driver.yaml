@@ -1,10 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
 # Topology 2 Part 2 Delta Resources:
-#   1. topo2-stateless-pool: Lightweight Deployment + Service serving O3
+#   1. topo2-gvisor-pool: Fixed-capacity 4-slot gVisor WorkerPool
+#      (2 worker pods x 4 vCPU / 8448 MiB -> 4 concurrent RUNNING actor slots
+#      at 2000m CPU / 4 GiB per exec-actor sandbox, labeled workload=${ATESPACE}).
+#   2. topo2-stateless-pool: Lightweight Deployment + Service serving O3
 #      stateless tools (WebSearch, WebFetch, TodoWrite, AskUserQuestion,
 #      update_plan) without touching gVisor actor slots.
-#   2. bench-driver: In-cluster benchmark driver pod with SPIFFE mTLS
+#   3. bench-driver: In-cluster benchmark driver pod with SPIFFE mTLS
 #      credentials, ATE API token, and callback Service on :18080.
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: topo2-gvisor-pool
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: cross-plane-disaggregated-agent
+    workload: ${ATESPACE}
+spec:
+  replicas: 2
+  sandboxClasses:
+    - name: gvisor
+  workerImage: ${ATEWORKER_GVISOR_IMAGE}
+  template:
+    resources:
+      requests:
+        cpu: "2"
+        memory: 8Gi
+      limits:
+        cpu: "4"
+        memory: 8448Mi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:

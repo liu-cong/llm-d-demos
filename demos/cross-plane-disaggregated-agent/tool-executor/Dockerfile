@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Multi-stage build for the Topology 2 async tool-executor service.
 #
-# Build from demos/cross-plane-disaggregated-agent/:
-#   docker build -f tool-executor/Dockerfile \
+# Build from repository root:
+#   docker build -f demos/cross-plane-disaggregated-agent/tool-executor/Dockerfile \
 #     -t "${IMAGE_REGISTRY}/topo2-tool-executor:${IMAGE_TAG}" .
 FROM golang:1.23-alpine AS builder
 
 WORKDIR /src
-COPY go.mod ./
-COPY pkg ./pkg
-COPY tool-executor ./tool-executor
+COPY shared/go/tracelab ./shared/go/tracelab
+COPY demos/cross-plane-disaggregated-agent/go.mod ./demos/cross-plane-disaggregated-agent/
+COPY demos/cross-plane-disaggregated-agent/tool-executor ./demos/cross-plane-disaggregated-agent/tool-executor
 
+WORKDIR /src/demos/cross-plane-disaggregated-agent
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
     -o /out/tool-executor \
     ./tool-executor

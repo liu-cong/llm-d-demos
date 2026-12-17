@@ -2,7 +2,7 @@
 
 > **Status:** Experimental | **Capabilities:** `predicted-latency-routing`, `precise-prefix-cache-routing`, `tiered-prefix-cache`, `session-aware-routing`, `agentic-api`, `pod-snapshot` | **Modes:** Live Cluster (Reference Environment)
 
-Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-actor/`, `pkg/tracelab/`), `xplane` `O1`-`O4` overlay, and live GKE fixed-capacity benchmark suite layered on top of **`demos/disaggregated-coding-agent/`** (Topology 2 Part 1, which stays zero-custom-Go). Using `xplane` in-band HTTP `202` headers and callbacks (`O1`-`O4`), it coordinates Agent Substrate gVisor sandboxes and `llm-d` (`vLLM` via `llm-d-router`) to triple concurrent session density (**4 -> 12 sessions** on a fixed 4-slot gVisor pool), multiply user throughput by **4.91x to 5.15x**, and slash actor wake wait by **93%** at 1x-2x load. `O4` verifies the cross-plane KV offload/prefetch control path (**12/24/37** prefetches across `N=4/8/12`, **0** errors); at `N<=12` on `8x A100`, GPU HBM does not evict (`kv_offload_cpu_to_gpu_bytes == 0`), so real DRAM-reload gains require KV pressure exceeding GPU HBM.
+Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-actor/` importing `../../shared/go/tracelab`), `xplane` `O1`-`O4` overlay, and live GKE fixed-capacity benchmark suite layered on top of **`demos/disaggregated-coding-agent/`** (Topology 2 Part 1, which stays zero-custom-Go). Using `xplane` in-band HTTP `202` headers and callbacks (`O1`-`O4`), it coordinates Agent Substrate gVisor sandboxes and `llm-d` (`vLLM` via `llm-d-router`) to triple concurrent session density (**4 -> 12 sessions** on a fixed 4-slot gVisor pool), multiply user throughput by **4.91x to 5.15x**, and slash actor wake wait by **93%** at 1x-2x load. `O4` verifies the cross-plane KV offload/prefetch control path (**12/24/37** prefetches across `N=4/8/12`, **0** errors); at `N<=12` on `8x A100`, GPU HBM does not evict (`kv_offload_cpu_to_gpu_bytes == 0`), so real DRAM-reload gains require KV pressure exceeding GPU HBM.
 
 ![Live GKE Topology 2 Fixed-Capacity Sweep](docs/images/live_gke_topo2_capacity_sweep.png)
 
@@ -10,16 +10,33 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
 
 ## Overview
 
-- **Clean separation from Part 1 (zero duplicated base stack):** Part 1 (`../disaggregated-coding-agent/`) contains only declarative frontends, `local-harness/` configs, namespace, and `topo2-gvisor-pool` (zero Go services). Part 2 owns all custom Go cross-plane optimization services (`exec-actor/`, `tool-executor/`, `infer-gateway/`, `pkg/tracelab/`), `xplane` `O1`-`O4` deployment manifests, `topo2-stateless-pool`, and `bench/`:
+- **Clean separation from Part 1 (zero duplicated base stack):** Part 1 (`../disaggregated-coding-agent/`) owns only declarative frontends (`adk-web`, `kagent`, `librechat`), `local-harness/` configs, and `${NAMESPACE}` (zero Go services, relying on upstream `ate-env` WorkerPool). Part 2 owns all custom Go cross-plane optimization services (`exec-actor/`, `tool-executor/`, `infer-gateway/` consuming `../../shared/go/tracelab`), the fixed 4-slot `topo2-gvisor-pool` (`workload: ${ATESPACE}`), `topo2-stateless-pool`, `xplane` `O1`-`O4` deployment manifests, and `bench/`:
   - **`O1` (Mid-LLM Actor Suspend):** When `infer-gateway` returns `202 Accepted` with `X-LLM-Wait-Estimate-Ms >= 500`, `xplane` suspends the idle gVisor actor via `tool-executor` -> `ateapi-http-bridge`, freeing its slot immediately.
   - **`O2` (SSE Frame-1 Pre-Warm):** `infer-gateway` streams `llm-d` SSE chunks and fires `/v1/callbacks/frame1` on the first `delta.tool_calls` token so `xplane` overlaps stateful actor wake with the decode tail.
   - **`O3` (Stateless Tool Pod Pool, `topo2-stateless-pool`):** Routes stateless tools (`WebSearch`, `WebFetch`, `TodoWrite`, `AskUserQuestion`, `update_plan`) directly to lightweight Kubernetes pods (`exec-actor --mode=stateless`) with zero gVisor wake.
   - **`O4` (Mid-Tool KV Archive & Proactive Prefetch):** On `202 Accepted` with `X-Tool-Wait-Estimate-Ms >= 1500`, `xplane` drives `POST /v1alpha/sessions/{id}/archive` and proactive `max_tokens=1` `prefetch` calls through `infer-gateway` to `vLLM`.
-- **Upstream guides:**
-  - [Agent Substrate](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
-  - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing)
-  - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
-  - [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
+- **Upstream guides & repos:**
+  - [Shared Upstream Prerequisites](../../shared/docs/upstream-prerequisites.md)
+  - [Agent Substrate (`llm-d`)](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
+  - [Agent Substrate Core (`agent-substrate/substrate`)](https://github.com/agent-substrate/substrate), [GKE Substrate (`ai-on-gke/substrate-gke`)](https://github.com/ai-on-gke/substrate-gke), & [Agent Substrate Environment (`agent-substrate/env`)](https://github.com/agent-substrate/env)
+  - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing), [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing), & [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
+
+## Repository Structure
+
+| Path | Role | Scope |
+| :--- | :--- | :--- |
+| `Makefile`, `demo.yaml`, `OWNERS`, `README.md`, `go.mod` | Demo metadata, Go module (`replace => ../../shared/go/tracelab`), verification, and benchmark docs | Demo metadata |
+| `../disaggregated-coding-agent/` | Reused Part 1 base (`adk-web`, `kagent`, `librechat` frontends and `${NAMESPACE}`), invoked with `--frontend` | Part 1 base (reused) |
+| `exec-actor/` | Go HTTP tool server (`--mode=actor` inside gVisor sandboxes and `--mode=stateless` for `O3`) + repo-root `Dockerfile` | Part 2 overlay |
+| `tool-executor/` | Async Go tool executor dispatching stateful calls over SPIFFE mTLS (`atenet-router`), `O3` stateless bypass, and `O1` bridge suspend | Part 2 overlay |
+| `infer-gateway/` | Go inference adapter for `/v1/chat/completions`, async `/v1/inference/background`, `O2` Frame-1 callbacks, and `O4` KV prefetch | Part 2 overlay |
+| `deploy/00-pools-and-bench-driver.yaml` | Fixed 4-slot `topo2-gvisor-pool` (`workload: ${ATESPACE}`), `topo2-stateless-pool`, and SPIFFE mTLS `bench-driver` | Part 2 overlay |
+| `deploy/01-xplane-o1-o4-overlay.yaml` | `infer-gateway`, `tool-executor`, `xplane` (`ateapi-http-bridge` + `xplane`), and `ConfigMap/xplane-o1-o4-arms` | Part 2 overlay |
+| `deploy/deploy.sh` | Unified deploy/dry-run/teardown CLI (`--base-dir`, `--frontend`, `--with-base`, `--overlay-only`, `--patch-atenet-router`) | Part 2 overlay |
+| `bench/`, `docs/images/` | 12-cell GKE benchmark runner, `unittest` suite, measured JSON (`bench/results/`), chart generator, and PNGs (`docs/images/`) | Benchmarks & docs |
+| `../../shared/deploy/lib.sh` | Shared `require_frontend`, `normalize_image_registry`, `render_template`, and `sync_tracelab_configmap` helpers | Shared (`../../shared/`) |
+| `../../shared/go/tracelab/` | Shared TraceLab v0.0.2 JSONL loader, analytical LLM model, tool classifier, and quantile estimator | Shared (`../../shared/`) |
+| `../../shared/docs/upstream-prerequisites.md` | Canonical upstream `llm-d`, `substrate`, `substrate-gke`, and `ate-env` setup guide | Shared (`../../shared/`) |
 
 ## Live Cluster Deployment & Reference Environment
 
@@ -34,9 +51,15 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
 
 ### Prerequisites
 
-1. Deploy the upstream `llm-d` `agent-substrate` [modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) and [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) recipes (`EPP_URL` defaults to `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80` in `deploy/deploy.sh`), plus Agent Substrate (`ate-api`, `atenet-router`, gVisor node pool).
-2. Deploy or have `demos/disaggregated-coding-agent/` available at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`), or pass `--skip-base` to deploy Part 2 standalone into `NAMESPACE`.
-3. Configure `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (defaults to `topo2-agent`, matching Part 1):
+1. Follow [`../../shared/docs/upstream-prerequisites.md`](../../shared/docs/upstream-prerequisites.md) to deploy the upstream `llm-d` `agent-substrate` [modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver) and [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router) recipes (`EPP_URL` defaults to `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80`), plus Agent Substrate (`ate-api`, `atenet-router`, `atelet`).
+2. Authorize `tool-executor` and `bench-driver` SPIFFE IDs on `atenet-router` using upstream `ate-setup --ingress-allowed-spiffe-ids` from [`ai-on-gke/substrate-gke`](https://github.com/ai-on-gke/substrate-gke):
+   ```bash
+   --ingress-allowed-spiffe-ids="spiffe://cluster.local/ns/${NAMESPACE}/sa/tool-executor,spiffe://cluster.local/ns/${NAMESPACE}/sa/bench-driver"
+   ```
+   (Or pass `--patch-atenet-router` to `deploy/deploy.sh` as an explicit opt-in to patch `ate-system/deploy/atenet-router` directly.)
+3. Provide a local TraceLab dataset file (`TRACELAB_DATASET_FILE=/path/to/replay_sessions.jsonl` or `.jsonl.gz`, compressed `<= 700000` bytes) or pre-create `ConfigMap/tracelab-replay-dataset` in `${NAMESPACE}`. `sync_tracelab_configmap` fails hard if neither exists.
+4. When deploying with Part 1 base (`make deploy`), ensure `demos/disaggregated-coding-agent/` is present at `../disaggregated-coding-agent` (override with `BASE_DIR=/path/to/disaggregated-coding-agent`) and pass `FRONTEND=<adk-web|kagent|librechat>` explicitly (no default). For Part 2 standalone, use `make deploy-overlay` (`--overlay-only`).
+5. Configure `CLUSTER_NAME`, `IMAGE_REGISTRY`, and `NAMESPACE` (defaults to `topo2-agent`):
    ```bash
    export CLUSTER_NAME="your-gke-cluster"
    export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
@@ -46,14 +69,17 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
 ### Deploy Overlay & Run Benchmark
 
 ```bash
-# Preview Part 2 manifests offline (add --include-base when ../disaggregated-coding-agent exists)
+# Preview Part 2 manifests offline (no --frontend needed for standalone)
 ./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --dry-run
 
-# Deploy Part 1 base stack + Part 2 Go services, O1-O4 overlay, topo2-stateless-pool & bench-driver
-make -C demos/cross-plane-disaggregated-agent deploy
+# Preview stacked Part 1 + Part 2 manifests offline (explicit --frontend required)
+./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --with-base --frontend adk-web --dry-run
 
-# Or deploy Part 2 standalone without running Part 1's deploy script (defaults to topo2-agent)
-./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --skip-base
+# Deploy Part 1 base + Part 2 Go services, O1-O4 overlay, pools & bench-driver
+make -C demos/cross-plane-disaggregated-agent deploy FRONTEND=adk-web
+
+# Or deploy Part 2 overlay standalone (no Part 1 base or FRONTEND required)
+make -C demos/cross-plane-disaggregated-agent deploy-overlay
 
 # Run the live 12-cell fixed-capacity benchmark inside bench-driver
 POD=$(kubectl -n "${NAMESPACE}" get pod -l app=bench-driver -o jsonpath='{.items[0].metadata.name}')
@@ -88,21 +114,12 @@ Evaluated on a fixed 4-slot `topo2-gvisor-pool` (`peak_running_actors == 4` and 
 
 > **Note:** In `full_cross_plane`, `O4` executes `12/24/37` KV offload/prefetch round-trips with `0` control errors; at `N<=12` on `8x A100` (`40 GB` HBM per GPU), HBM does not evict (`kv_offload_cpu_to_gpu_bytes == 0`), so real DRAM-reload gains require KV pressure exceeding GPU HBM.
 
-## Architecture
-
-- `exec-actor/`: Go HTTP tool server (`--mode=actor` inside gVisor sandboxes and `--mode=stateless` for `O3`).
-- `tool-executor/`: Asynchronous Go service dispatching stateful tool calls over SPIFFE mTLS via `atenet-router`, `O3` stateless bypass via `topo2-stateless-pool`, and returning `202 Accepted` + TraceLab wait estimates.
-- `infer-gateway/`: Go inference adapter supporting OpenAI `/v1/chat/completions`, async `/v1/inference/background`, SSE Frame-1 callbacks (`O2`), and proactive KV prefetch (`O4`) directly against `llm-d-router` (`EPP_URL`).
-- `pkg/tracelab/`: Empirical TraceLab session replay estimator (`replay_sessions.jsonl.gz`) shared by `infer-gateway`, `tool-executor`, and `exec-actor`.
-- `deploy/00-stateless-pool-and-bench-driver.yaml`: Adds `topo2-stateless-pool` (`exec-actor --mode=stateless` for `O3`) and `bench-driver` (in-cluster SPIFFE mTLS benchmark driver).
-- `deploy/01-xplane-o1-o4-overlay.yaml`: Deploys `infer-gateway` (`--kv-offload-enabled=true` + TraceLab dataset mount), `tool-executor` (`--stateless-pool-url`, `--ate-bridge-url`, TraceLab mount), `xplane` (`ServiceAccount`, `Deployment` with `ateapi-http-bridge` sidecar + `xplane` on `:8080` data / `:9090` admin / `:8089` bridge, and `Service`), and `ConfigMap/xplane-o1-o4-arms`.
-- `deploy/deploy.sh`: Builds/pushes Part 2 Go images (unless `--skip-build`), optionally deploys Part 1 base (unless `--skip-base`), configures `atenet-router` SPIFFE allowlist, registers `atespace`/`access-policy`/`ActorTemplate`, and applies Part 2 manifests.
-- `bench/run_live_gke_topo2_bench.py`: In-cluster 12-cell fixed-capacity concurrency sweep (recording results in `bench/results/live_gke_topo2_results.json`, including historical baseline verification telemetry).
-- `bench/generate_charts.py` & `bench/results/`: Chart generator and measured JSON/PNG artifacts.
-
 ## Cleanup
 
 ```bash
-# Remove Part 2 resources (add --teardown-base to also remove Part 1)
+# Remove Part 2 overlay resources only (no FRONTEND needed)
 make -C demos/cross-plane-disaggregated-agent teardown
+
+# Remove both Part 2 and Part 1 base resources
+./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --teardown --with-base --frontend adk-web
 ```

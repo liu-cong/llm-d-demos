@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-d-incubation/llm-d-demos/demos/cross-plane-disaggregated-agent/pkg/tracelab"
+	"github.com/llm-d-incubation/llm-d-demos/shared/go/tracelab"
 )
 
 // Frame1Notification notifies callers when SSE decoding emits the first tool call.
