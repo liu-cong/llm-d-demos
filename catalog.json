@@ -57,7 +57,7 @@
       "id": "disaggregated-coding-agent",
       "path": "demos/disaggregated-coding-agent",
       "title": "Disaggregated Coding Agent (Topology 2)",
-      "summary": "Decoupled Brain/Hands Topology 2 coding agent connecting local CLI harnesses (OpenCode and Codex via MCP stdio) and cloud multi-user frontends (LibreChat, google/adk-web, and kagent) directly to infer-gateway (llm-d-router SSE/HTTP) and tool-executor (Agent Substrate gVisor actors).",
+      "summary": "Zero-custom-code Topology 2 coding agent connecting local CLI harnesses (OpenCode and Codex) and cloud multi-user frontends (LibreChat, google/adk-web, and kagent) directly to upstream llm-d EPP for inference and upstream agent-substrate/env (ate-env) native Streamable HTTP MCP for gVisor sandbox tool execution.",
       "status": "experimental",
       "capabilities": [
         "session-aware-routing",
@@ -72,7 +72,7 @@
         "live": {
           "supported": true,
           "reference_environment": {
-            "platform": "GKE 1.32+ with Agent Substrate (ate-api, atenet-router, gVisor runsc)",
+            "platform": "GKE 1.32+ with Agent Substrate (ate-env, ate-api, atenet-router, gVisor runsc)",
             "accelerators": [
               "NVIDIA A100-SXM4-40GB GPUs"
             ],

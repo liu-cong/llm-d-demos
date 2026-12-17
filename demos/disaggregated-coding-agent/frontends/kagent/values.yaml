@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# Helm values for kagent (v0.10.7, Apache-2.0) wired to Topology 2
-# (topo2-chat-gateway -> infer-gateway / llm-d + tool-executor / gVisor actors).
+# Helm values for kagent (v0.10.7, Apache-2.0) wired directly to upstream
+# llm-d EPP (${EPP_URL}/v1) and upstream agent-substrate/env (`ate-env`) MCP.
 
 rbac:
   namespaces:
@@ -17,12 +17,12 @@ providers:
   default: openAI
   openAI:
     provider: OpenAI
-    model: "topo2-qwen3-32b-gvisor"
+    model: "${MODEL_NAME}"
     apiKeySecretRef: kagent-openai
     apiKeySecretKey: OPENAI_API_KEY
     apiKey: "topo2-local-key"
     config:
-      baseUrl: "http://topo2-chat-gateway.${NAMESPACE}.svc:8080/v1"
+      baseUrl: "${EPP_URL}/v1"
       timeout: 180
 
 # Disable stock cluster agents and external MCP tools so only Topology 2 runs

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# google/adk-web (Apache-2.0) running topo2_agent backed by llm-d and tool-executor.
+# google/adk-web (Apache-2.0) running topo2_agent wired directly to upstream
+# llm-d EPP (${EPP_URL}/v1) and upstream agent-substrate/env (`ate-env`) MCP.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -43,32 +44,19 @@ spec:
             - name: http
               containerPort: 8000
               protocol: TCP
-            - name: callbacks
-              containerPort: 18080
-              protocol: TCP
           env:
-            - name: TOOL_EXECUTOR_URL
-              value: "http://tool-executor.${NAMESPACE}.svc.cluster.local:8080"
             - name: LLM_API_BASE
               value: "${EPP_URL}/v1"
             - name: LLM_MODEL
               value: "openai/${MODEL_NAME}"
             - name: LLM_API_KEY
               value: "dummy"
-            - name: ATESPACE
-              value: "${ATESPACE}"
-            - name: ACTOR_TEMPLATE
-              value: "${ACTOR_TEMPLATE}"
-            - name: ATE_API_ENDPOINT
-              value: "${ATE_API_ENDPOINT}"
-            - name: ATE_TOKEN_FILE
-              value: "/var/run/ate/token"
-            - name: KUBECTL_ATE_BIN
-              value: "/usr/local/bin/kubectl-ate"
-            - name: ADK_CALLBACK_PORT
-              value: "18080"
-            - name: ADK_CALLBACK_BASE_URL
-              value: "http://topo2-adk-web.${ADK_NAMESPACE}.svc.cluster.local:18080"
+            - name: ATE_ENV_URL
+              value: "${ATE_ENV_URL}"
+            - name: ENV_ID
+              value: "${ENV_ID}"
+            - name: MCP_URL
+              value: "${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp"
           readinessProbe:
             httpGet:
               path: /list-apps
@@ -92,23 +80,6 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-          volumeMounts:
-            - name: ate-api
-              mountPath: /var/run/ate
-              readOnly: true
-      volumes:
-        - name: ate-api
-          projected:
-            sources:
-              - clusterTrustBundle:
-                  signerName: servicedns.podcert.ate.dev/identity
-                  labelSelector:
-                    matchLabels:
-                      podcert.ate.dev/canarying: live
-                  path: ca.crt
-              - serviceAccountToken:
-                  audience: api.ate-system.svc
-                  path: token
 ---
 apiVersion: v1
 kind: Service
@@ -126,8 +97,4 @@ spec:
     - name: http
       port: 8000
       targetPort: http
-      protocol: TCP
-    - name: callbacks
-      port: 18080
-      targetPort: callbacks
       protocol: TCP

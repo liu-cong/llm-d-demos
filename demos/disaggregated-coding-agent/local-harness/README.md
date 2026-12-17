@@ -1,31 +1,36 @@
-# Stage 1: Local Native CLI Harness -> Remote Cloud Sandbox (`topo2-agent`)
+# Stage 1: Local Native CLI Harness -> Remote Cloud Sandbox (`ate-env`)
 
-Run any unmodified local coding CLI (**OpenCode**, **Codex CLI**, or `local_agent_cli.py`) on your developer workstation with **zero web UI** while offloading:
+Run any unmodified local coding CLI (**OpenCode** or **Codex CLI**) on your developer workstation with **zero web UI** and **zero custom bridges** while offloading:
 
-- **LLM inference** to `infer-gateway.topo2-agent.svc:8080/v1/chat/completions` (`llm-d-router` + `vLLM`).
-- **Tool execution** over standard MCP JSON-RPC 2.0 (`mcp_bridge.py`) to `topo2-chat-gateway:8080/v1/tools/execute` -> `tool-executor:8080/v1/tools/execute` -> isolated Agent Substrate gVisor actor (`topo2-exec-actor` over SPIFFE mTLS).
+- **LLM inference** directly to `agent-substrate-epp` (`http://127.0.0.1:18080/v1` via `kubectl port-forward`).
+- **Tool execution** over native Streamable HTTP MCP directly to `ate-env-api` (`http://127.0.0.1:18081/v1alpha/envs/${ENV_ID}/mcp`), which executes `shell`, `read_file`, and `write_file` inside an isolated Agent Substrate gVisor sandbox (`ate-env-guest`).
 
 ## Files
 
-- `mcp_bridge.py`: Zero-dependency Python 3 MCP JSON-RPC 2.0 server (stdio + `--http` modes) exposing `run_sandbox_shell`, `read_sandbox_file`, `web_search_stateless` (or canonical `Bash`, `Read`, `WebSearch` with `--canonical-names`).
-- `opencode.json`: Drop-in OpenCode config pointing at `http://127.0.0.1:18080/v1` + local stdio `mcp_bridge.py`.
-- `codex-config.toml`: Drop-in Codex CLI config pointing at `http://127.0.0.1:18080/v1` + local stdio `mcp_bridge.py`.
-- `local_agent_cli.py`: Zero-dependency multi-turn OpenAI + MCP stdio E2E client verifying live `infer-gateway` inference and remote gVisor tool execution via `tool-executor`.
-- `run_local_harness_e2e.sh`: Opens `kubectl port-forward` tunnels and runs `local_agent_cli.py` live against the cluster.
-- `test_local_harness.py`: Offline `unittest` suite validating MCP JSON-RPC handshake, tool schemas, gateway forwarding, and error handling.
+- `opencode.json`: Drop-in OpenCode config pointing OpenAI inference at `http://127.0.0.1:18080/v1` and remote MCP (`"type": "remote"`) at `http://127.0.0.1:18081/v1alpha/envs/topo2-sandbox/mcp`.
+- `codex-config.toml`: Drop-in Codex CLI config pointing OpenAI inference at `http://127.0.0.1:18080/v1` and remote MCP (`url = ...`) at `http://127.0.0.1:18081/v1alpha/envs/topo2-sandbox/mcp`.
 
 ## Quickstart
 
 ```bash
-# Run the offline unit tests
-python3 -m unittest local-harness/test_local_harness.py
+# 1. Port-forward upstream llm-d EPP and upstream ate-env-api
+kubectl -n "${LLM_NAMESPACE:-llm-d-agent-substrate}" \
+  port-forward --address 127.0.0.1 svc/agent-substrate-epp 18080:80 &
+kubectl -n "${ATE_ENV_NAMESPACE:-ate-env}" \
+  port-forward --address 127.0.0.1 svc/ate-env-api 18081:7777 &
 
-# Run the live E2E verification against your deployed cluster
-./local-harness/run_local_harness_e2e.sh
+# 2. Create the target gVisor sandbox environment (once per ENV_ID)
+SUBSTRATE_ENV_API=127.0.0.1:18081 ate-env create "${ENV_ID:-topo2-sandbox}"
 
-# Or keep tunnels open for OpenCode / Codex CLI
-kubectl -n "${NAMESPACE:-topo2-agent}" \
-  port-forward --address 127.0.0.1 svc/infer-gateway 18080:8080 &
-kubectl -n "${NAMESPACE:-topo2-agent}" \
-  port-forward --address 127.0.0.1 svc/topo2-chat-gateway 18081:8080 &
+# 3. Verify native Streamable HTTP MCP tools/list on ate-env-api
+curl -fsS -X POST "http://127.0.0.1:18081/v1alpha/envs/${ENV_ID:-topo2-sandbox}/mcp" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+# 4. Launch OpenCode or Codex CLI from local-harness/
+export TOPO2_API_KEY="topo2-local-dev"
+opencode
+# or:
+codex -c "$(cat codex-config.toml)"
 ```
