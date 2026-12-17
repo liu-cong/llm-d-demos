@@ -5,11 +5,11 @@ schema_version: 1
 id: cross-plane-disaggregated-agent
 title: Cross-Plane Disaggregated Agent Optimization
 summary: >
-  Cross-plane O1-O4 optimization overlay and live fixed-capacity benchmark
-  suite layered on top of disaggregated-coding-agent, combining mid-LLM actor
-  suspension, SSE Frame-1 pre-warming, stateless tool bypass
-  (topo2-stateless-pool), and proactive vLLM KV prefetching to triple
-  concurrent session density on fixed hardware.
+  Cross-plane O1-O4 optimization services (infer-gateway, tool-executor,
+  exec-actor, pkg/tracelab, xplane), stateless tool pool
+  (topo2-stateless-pool), and live fixed-capacity benchmark suite layered on top
+  of disaggregated-coding-agent to triple concurrent session density on fixed
+  hardware.
 status: experimental
 
 capabilities:
