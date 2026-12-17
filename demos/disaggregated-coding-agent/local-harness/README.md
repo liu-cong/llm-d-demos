@@ -30,7 +30,12 @@ curl -fsS -X POST "http://127.0.0.1:18081/v1alpha/envs/${ENV_ID:-topo2-sandbox}/
 
 # 4. Export TOPO2_API_KEY and launch Codex CLI or OpenCode from local-harness/
 export TOPO2_API_KEY="topo2-local-dev"
-codex -c "$(cat codex-config.toml)"
+export CODEX_HOME="/tmp/codex-topo2"
+mkdir -p "${CODEX_HOME}"
+cp codex-config.toml "${CODEX_HOME}/config.toml"
+codex
 # or:
 opencode
 ```
+
+> **Note:** OpenAI Codex CLI reads `config.toml` from `CODEX_HOME` (its `-c` flag accepts individual `key=value` overrides rather than a whole TOML file). Run `command -v codex && codex --version` before launching to confirm `codex` points to the OpenAI Codex CLI rather than an unrelated `/usr/bin/codex` binary.

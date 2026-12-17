@@ -66,7 +66,10 @@ A purely declarative **Topology 2 (disaggregated split-plane)** coding agent dem
    export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
    export NAMESPACE="topo2-agent"
    export ENV_ID="topo2-sandbox"
+   # Optional when deploying FRONTEND=kagent on a cluster with an existing kagent release:
+   # export KAGENT_NAMESPACE="kagent-topo2"
    ```
+   `KAGENT_NAMESPACE` defaults to `kagent`; override it when an existing `kagent` Helm release is already installed on the cluster (see [`../../shared/docs/upstream-prerequisites.md`](../../shared/docs/upstream-prerequisites.md)).
 4. If deploying LibreChat (`FRONTEND=librechat`), create `librechat-secrets` in `${NAMESPACE}`:
    ```bash
    kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
@@ -90,10 +93,11 @@ make -C demos/disaggregated-coding-agent deploy FRONTEND=adk-web
 # kubectl -n "${NAMESPACE}" port-forward svc/topo2-adk-web 8000:8000
 
 make -C demos/disaggregated-coding-agent deploy FRONTEND=kagent
-# kubectl -n kagent port-forward svc/kagent-ui 8082:8080
+# kubectl -n "${KAGENT_NAMESPACE:-kagent}" port-forward svc/kagent-ui 8082:8080
 
 make -C demos/disaggregated-coding-agent deploy FRONTEND=librechat
 # kubectl -n "${NAMESPACE}" port-forward svc/librechat 3080:3080
+# Register an account on first launch, then select Topology 2 Agent -> Qwen/Qwen3-32B
 ```
 
 ### Run Stage 1 Local CLI Harness
