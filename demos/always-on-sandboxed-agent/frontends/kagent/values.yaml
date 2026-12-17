@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Per-demo provider overlay for kagent (v0.10.7, CNCF Sandbox, Apache-2.0).
+# Layered onto ../../shared/frontends/kagent/values-base.yaml via deploy/deploy.sh.
+providers:
+  default: openAI
+  openAI:
+    provider: OpenAI
+    model: "${ACTOR_TEMPLATE}"
+    apiKeySecretRef: kagent-openai
+    apiKeySecretKey: OPENAI_API_KEY
+    apiKey: "unused-byo-agent"

@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+# google/adk-web (Apache-2.0) running always_on_agent wired to session-router.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: adk-web
+  namespace: ${ADK_NAMESPACE}
+  labels:
+    app: adk-web
+    app.kubernetes.io/part-of: always-on-sandboxed-agent
+    llm-d.ai/guide: ${GUIDE_NAME}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: adk-web
+  namespace: ${ADK_NAMESPACE}
+  labels:
+    app: adk-web
+    app.kubernetes.io/part-of: always-on-sandboxed-agent
+    llm-d.ai/guide: ${GUIDE_NAME}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: adk-web
+  template:
+    metadata:
+      labels:
+        app: adk-web
+        app.kubernetes.io/part-of: always-on-sandboxed-agent
+        llm-d.ai/guide: ${GUIDE_NAME}
+    spec:
+      serviceAccountName: adk-web
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: adk-web
+          image: ${ADK_WEB_IMAGE}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SESSION_ROUTER_URL
+              value: "http://session-router.${NAMESPACE}.svc.cluster.local:8090/v1/chat/completions"
+            - name: ACTOR_MODEL
+              value: "${ACTOR_TEMPLATE}"
+            - name: ROUTER_TIMEOUT_SECONDS
+              value: "300"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /list-apps
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /list-apps
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: adk-web
+  namespace: ${ADK_NAMESPACE}
+  labels:
+    app: adk-web
+    app.kubernetes.io/part-of: always-on-sandboxed-agent
+    llm-d.ai/guide: ${GUIDE_NAME}
+spec:
+  type: ClusterIP
+  selector:
+    app: adk-web
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      protocol: TCP
