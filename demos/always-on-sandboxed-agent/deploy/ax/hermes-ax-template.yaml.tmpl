@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: Apache-2.0
+# Agent Substrate ActorTemplate for Hermes managed by AX (ax.io/v1alpha1).
+#
+# Satisfies the AX sandbox contract (`internal/substrate/client.go`,
+# `pkg/apis/v1alpha1/types.go`):
+#   - `ax-runner-volume` (digest-pinned) mounted read-only at `/opt/ax`
+#   - Entrypoint `/opt/ax/ax-runner` (serves `/readyz` + task push on port 80)
+#   - Durable `/workspace` volume (ax-runner drops pushed tasks to UID/GID 1000
+#     and chowns `/workspace`, so HOME/HERMES_HOME live under `/workspace`)
+#   - `egress-trust-bundle` SystemInfo mount at `/run/ate/egress-trust-bundle`
+#   - `SETUID`, `SETGID`, `CHOWN` capabilities for ax-runner privilege drop
+#   - `SNAPSHOT_FIDELITY_MEMORY` to preserve Hermes process memory + rootfs
+#     across suspend/resume cycles
+#
+# Hermes itself listens on port 8080 (launched via Task `spec.commands` because
+# ax-runner owns port 80) and is reached through atenet-router's HTTP CONNECT
+# listener on port 8444.
+#
+# Apply with:
+#   envsubst < deploy/ax/hermes-ax-template.yaml.tmpl | kubectl ate create actor-template -f -
+metadata:
+  atespace: ${INTERACTIVE_ATESPACE}
+  name: hermes-ax
+workerSelector:
+  matchLabels:
+    workload: hermes
+containers:
+  - name: guest
+    image: ${HERMES_IMAGE}
+    command:
+      - /opt/ax/ax-runner
+    env:
+      - name: HOME
+        value: "/workspace"
+      - name: HERMES_HOME
+        value: "/workspace/.hermes"
+      - name: API_SERVER_HOST
+        value: "0.0.0.0"
+      - name: API_SERVER_PORT
+        value: "8080"
+      - name: API_SERVER_KEY
+        value: "${HERMES_API_KEY}"
+      - name: MODEL_BASE_URL
+        value: "${LLMD_BASE_URL}"
+      - name: MODEL_NAME
+        value: "${MODEL_NAME}"
+      - name: MAX_TOKENS
+        value: "2048"
+      - name: CONTEXT_LENGTH
+        value: "65536"
+    wakeupProbe:
+      httpGet:
+        path: /readyz
+        port: 80
+    securityContext:
+      capabilities:
+        add:
+          - SETUID
+          - SETGID
+          - CHOWN
+    volumeMounts:
+      - name: workspace
+        mountPath: /workspace
+      - name: egress-trust-bundle
+        mountPath: /run/ate/egress-trust-bundle
+      - name: ax-runner
+        mountPath: /opt/ax
+volumes:
+  - name: workspace
+    durableDir: {}
+  - name: egress-trust-bundle
+    systemInfo:
+      dataSources:
+        - trustBundle:
+            names:
+              - egress-mitm.ate.dev
+              - system-roots.ate.dev
+            path: trust-bundle.pem
+  - name: ax-runner
+    image:
+      reference: ${AX_RUNNER_VOLUME_IMAGE}
+resources:
+  limits:
+    cpuMillicores: 2000
+    memoryBytes: 2147483648 # 2Gi
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+  goldenSnapshotConfig:
+    mode: GOLDEN_SNAPSHOT_MODE_ENABLED

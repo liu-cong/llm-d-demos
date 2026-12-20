@@ -26,6 +26,9 @@ Options:
   --dry-run           Render manifests to stdout without touching the cluster
   --teardown          Delete deployed frontend and session-router resources
   -h, --help          Show this help text
+
+Set SKIP_ROUTER=true to deploy or remove only the frontend and leave the
+session-router alone (the AX path deploys its own router, see deploy/ax/README.md).
 EOF
 }
 
@@ -34,6 +37,7 @@ ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 KAGENT_VERSION="${KAGENT_VERSION:-0.10.7}"
 FRONTEND="${FRONTEND:-}"
+SKIP_ROUTER="${SKIP_ROUTER:-false}"
 
 # Default upstream atespace and template (templates installed in agent-hermes-interactive: hermes, opencode).
 # Override INTERACTIVE_ATESPACE / ACTOR_TEMPLATE for another harness or custom template.
@@ -125,8 +129,10 @@ PY
 }
 
 if [[ "${MODE}" == "dry-run" ]]; then
-  render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}"
-  echo "---"
+  if [[ "${SKIP_ROUTER}" != "true" ]]; then
+    render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}"
+    echo "---"
+  fi
   case "${FRONTEND}" in
     adk-web)
       render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}"
@@ -169,8 +175,10 @@ if [[ "${MODE}" == "teardown" ]]; then
       render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
       ;;
   esac
-  echo "==> Removing shared session-router from namespace ${NAMESPACE}..."
-  render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+  if [[ "${SKIP_ROUTER}" != "true" ]]; then
+    echo "==> Removing shared session-router from namespace ${NAMESPACE}..."
+    render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+  fi
   exit 0
 fi
 
@@ -183,9 +191,13 @@ if [[ "${FRONTEND}" == "kagent" ]]; then
   require_cmd helm
 fi
 
-echo "==> Applying shared session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
-render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
-kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
+if [[ "${SKIP_ROUTER}" == "true" ]]; then
+  echo "==> SKIP_ROUTER=true: leaving the session-router in ${NAMESPACE} as it is."
+else
+  echo "==> Applying shared session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
+  render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
+  kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
+fi
 
 case "${FRONTEND}" in
   adk-web)
