@@ -29,7 +29,8 @@ An interactive cloud-hosted coding agent stack composed from five off-the-shelf 
 | `OWNERS` | Demo maintainers and approvers | Demo metadata |
 | `README.md` | Architecture, prerequisites, and deployment guide | Demo metadata |
 | `demo.yaml` | Catalog Schema v1 manifest | Demo metadata |
-| `deploy/deploy.sh` | Idempotent installer (`--frontend adk-web\|kagent\|librechat`, `--dry-run`, `--teardown`) | Part 1 base |
+| `deploy/deploy.sh` | Idempotent installer (`--frontend adk-web\|kagent\|librechat`, `--dry-run`, `--teardown`, `SKIP_ROUTER=true`) | Part 1 base |
+| `deploy/ax/` | Optional AX (`google/ax`) path: `session-router-ax.yaml`, `hermes-workerpool.yaml.tmpl`, `hermes-ax-template.yaml.tmpl`, `gateway.yaml.tmpl`, and [setup guide](deploy/ax/README.md) | AX path |
 | `deploy/grafana-always-on-agent-dashboard.json` | Grafana dashboard for prefix cache hit rate, TTFT, and actor states | Part 1 base |
 | `deploy/session-router.yaml` | Shared headless `session-router` ServiceAccount, Deployment, and Service | Part 1 base |
 | `session-router/` | OpenAI-compatible session router (`server.py`), `Dockerfile`, and `test_server.py` | Part 1 base |
@@ -117,6 +118,21 @@ If your cluster runs Grafana alongside Prometheus (for example via `kube-prometh
 
 1. Open your Grafana UI and go to **Dashboards -> Import -> Upload dashboard JSON file**, selecting `demos/always-on-sandboxed-agent/deploy/grafana-always-on-agent-dashboard.json` (or mount it as a `ConfigMap` labeled `grafana_dashboard: "1"` for sidecar auto-provisioning).
 2. Select your Prometheus datasource and verify the `$namespace` and `$atespace` template variables match `${NAMESPACE}` and `${INTERACTIVE_ATESPACE}` (`agent-hermes-interactive` by default) to monitor `vLLM` prefix cache hit rate, TTFT, and Agent Substrate actor states.
+
+### AX Path (`CONTROLLER=ax`, Recommended)
+
+[AX (`google/ax`)](https://github.com/google/ax) can manage each chat sandbox's lifecycle in place of direct `kubectl ate` calls, while keeping the same `llm-d` (`Qwen/Qwen3-32B` + `agent-substrate-epp`) inference stack and symmetric frontends (`adk-web`, `kagent`, `librechat`). The original Agent Substrate path above stays the default (`CONTROLLER=substrate`).
+
+**Why use AX:**
+
+- **Declarative Task and Gateway lifecycle (`ax.io/v1alpha1`):** Replaces imperative per-actor `kubectl ate create actor` and `kubectl ate create egress-policy` subprocesses with declarative `Task` (`ax apply`, `ax resume task`, `ax suspend task`) and `Gateway` objects.
+- **Task-scoped runtime and egress binding:** Each chat session binds `spec.profile.ateTemplate`, `spec.gateway` (`llmd-egress`), `spec.commands`, and `spec.env` directly on its `Task`, removing per-actor `interactive-egress-policy` ConfigMap management.
+- **Isolated privilege-dropped execution (`ax-runner`):** `ax-runner` handles port `80` `/readyz` wake probes and Task pushes while dropping privileges to UID/GID `1000` with a durable `/workspace`, keeping the agent HTTP server isolated on port `8080` via `atenet-router` HTTP `CONNECT` (`:8444`).
+- **Zero-change frontend and `llm-d` compatibility:** Works across all three pluggable frontends via `SKIP_ROUTER=true ./deploy/deploy.sh --frontend <adk-web|kagent|librechat>` and preserves `llm-d` prefix-cache-aware routing.
+
+![AX path architecture](docs/images/architecture_blog1_ax.svg)
+
+Once the upstream cluster, `llm-d` model server (`Qwen/Qwen3-32B`), and Agent Substrate (`v1.0.1`) prerequisites above are running, follow [`deploy/ax/README.md`](deploy/ax/README.md) for AX-specific installation, deployment, two-turn suspend/resume smoke testing, and cleanup.
 
 ## Architecture
 
