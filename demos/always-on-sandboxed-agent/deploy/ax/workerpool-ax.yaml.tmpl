@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-# Agent Substrate WorkerPool for hermes-ax actors, from llm-d guides/agent-substrate/manifests/hermes-workerpool.yaml.tmpl at 501a7fbe.
-# Workers get 2.5 CPU and 3Gi (upstream: 1 CPU, 1536Mi) because a hermes-ax actor asks for 2 CPU and 2Gi.
+# Parameterized Agent Substrate WorkerPool for AX actors (hermes-ax, opencode-ax, etc.).
+# Workers allocate 2.5 CPU and 3Gi (upstream: 1 CPU, 1536Mi) so a 2 CPU / 2Gi AX actor fits.
 #
 # Apply with:
-#   envsubst < deploy/ax/hermes-workerpool.yaml.tmpl | kubectl apply -f -
+#   envsubst < deploy/ax/workerpool-ax.yaml.tmpl | kubectl apply -f -
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -12,24 +12,24 @@ metadata:
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
-  name: hermes-workerpool
+  name: ${HARNESS_WORKLOAD}-workerpool
   namespace: ${INTERACTIVE_ATESPACE}
   labels:
-    workload: hermes
+    workload: ${HARNESS_WORKLOAD}
     llm-d.ai/guide: agent-substrate
 spec:
-  replicas: ${HERMES_WORKER_REPLICAS}
+  replicas: ${WORKER_REPLICAS}
   # No configRef: the pool follows the cluster's default gVisor SandboxConfig.
   sandboxClasses:
     - name: gvisor
   workerImage: ${SUBSTRATE_WORKER_IMAGE}
   template:
     nodeSelector:
-      pool: hermes
+      pool: ${SANDBOX_POOL}
     tolerations:
       - key: ate.dev/sandboxClass
         operator: Equal
-        value: hermes
+        value: ${SANDBOX_POOL}
         effect: NoSchedule
     resources:
       limits:

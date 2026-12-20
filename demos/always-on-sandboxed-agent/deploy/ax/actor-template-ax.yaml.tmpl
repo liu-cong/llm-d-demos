@@ -1,32 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
-# Agent Substrate ActorTemplate for Hermes managed by AX (ax.io/v1alpha1).
+# Parameterized Agent Substrate ActorTemplate for AX (`ax.io/v1alpha1`).
+# Works symmetrically for Hermes (`ACTOR_TEMPLATE=hermes-ax`), OpenCode
+# (`ACTOR_TEMPLATE=opencode-ax`), or any custom OpenAI-compatible harness image.
 #
-# Satisfies the AX sandbox contract (`internal/substrate/client.go`,
-# `pkg/apis/v1alpha1/types.go`):
+# Satisfies the AX sandbox contract:
 #   - `ax-runner-volume` (digest-pinned) mounted read-only at `/opt/ax`
 #   - Entrypoint `/opt/ax/ax-runner` (serves `/readyz` + task push on port 80)
 #   - Durable `/workspace` volume (ax-runner drops pushed tasks to UID/GID 1000
-#     and chowns `/workspace`, so HOME/HERMES_HOME live under `/workspace`)
+#     and chowns `/workspace`, so harness state lives under `/workspace`)
 #   - `egress-trust-bundle` SystemInfo mount at `/run/ate/egress-trust-bundle`
 #   - `SETUID`, `SETGID`, `CHOWN` capabilities for ax-runner privilege drop
-#   - `SNAPSHOT_FIDELITY_MEMORY` to preserve Hermes process memory + rootfs
-#     across suspend/resume cycles
+#   - `SNAPSHOT_FIDELITY_MEMORY` to preserve process memory + rootfs across suspend/resume
 #
-# Hermes itself listens on port 8080 (launched via Task `spec.commands` because
-# ax-runner owns port 80) and is reached through atenet-router's HTTP CONNECT
-# listener on port 8444.
+# The harness listens on port 8080 (launched via Task `spec.commands` because
+# ax-runner owns port 80) and is reached via atenet-router HTTP CONNECT (:8444).
 #
 # Apply with:
-#   envsubst < deploy/ax/hermes-ax-template.yaml.tmpl | kubectl ate create actor-template -f -
+#   envsubst < deploy/ax/actor-template-ax.yaml.tmpl | kubectl ate create actor-template -f -
 metadata:
   atespace: ${INTERACTIVE_ATESPACE}
-  name: hermes-ax
+  name: ${ACTOR_TEMPLATE}
 workerSelector:
   matchLabels:
-    workload: hermes
+    workload: ${HARNESS_WORKLOAD}
 containers:
   - name: guest
-    image: ${HERMES_IMAGE}
+    image: ${ACTOR_IMAGE}
     command:
       - /opt/ax/ax-runner
     env:
@@ -34,12 +33,16 @@ containers:
         value: "/workspace"
       - name: HERMES_HOME
         value: "/workspace/.hermes"
+      - name: OPENCODE_CONFIG
+        value: "/workspace/.config/opencode/opencode.json"
+      - name: OPENCODE_SESSIONS_FILE
+        value: "/workspace/.opencode-sessions.json"
       - name: API_SERVER_HOST
         value: "0.0.0.0"
       - name: API_SERVER_PORT
         value: "8080"
       - name: API_SERVER_KEY
-        value: "${HERMES_API_KEY}"
+        value: "${ACTOR_API_KEY}"
       - name: MODEL_BASE_URL
         value: "${LLMD_BASE_URL}"
       - name: MODEL_NAME

@@ -57,8 +57,8 @@
   <text x="300" y="666" font-size="14" text-anchor="middle" fill="#5f6368">wakes a suspended sandbox</text>
 
   <rect x="560" y="580" width="390" height="120" rx="10" fill="#ffffff" stroke="#80868b" stroke-width="2"/>
-  <text x="755" y="614" font-size="19" font-weight="500" text-anchor="middle" fill="#202124">Hermes Agent</text>
-  <text x="755" y="640" font-size="14" text-anchor="middle" fill="#5f6368">on :8080, started by ax-runner (:80)</text>
+  <text x="755" y="614" font-size="19" font-weight="500" text-anchor="middle" fill="#202124">Agent Harness</text>
+  <text x="755" y="640" font-size="14" text-anchor="middle" fill="#5f6368">Hermes / OpenCode on :8080 (ax-runner :80)</text>
   <text x="755" y="662" font-size="14" text-anchor="middle" fill="#5f6368">/workspace and memory kept on suspend</text>
   <text x="755" y="684" font-size="14" text-anchor="middle" fill="#5f6368">tools: file, terminal</text>
 
