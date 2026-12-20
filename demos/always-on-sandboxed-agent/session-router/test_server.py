@@ -22,9 +22,11 @@ if str(_ROUTER_DIR) not in sys.path:
     sys.path.insert(0, str(_ROUTER_DIR))
 
 import server as sr  # noqa: E402
+import substrate_controller as sc  # noqa: E402
+import ax_controller as axc  # noqa: E402
 
 
-class FakeSubstrateController(sr.SubstrateController):
+class FakeSubstrateController(sc.SubstrateController):
     """In-memory controller recording lifecycle calls for deterministic tests."""
 
     def __init__(self, config: sr.RouterConfig, templates: list[str] | None = None) -> None:
@@ -63,7 +65,7 @@ def test_root_health_and_models_discovery_cache_no_secret_leak() -> None:
             ]
         }
     )
-    parsed = sr.parse_actor_template_names(raw_kubectl)
+    parsed = sc.parse_actor_template_names(raw_kubectl)
     assert parsed == ["hermes-interactive", "opencode-interactive"]
 
     async def _run() -> None:
@@ -484,10 +486,12 @@ def test_substrate_controller_uses_token_file_and_validates_args(
         atenet_addr="http://127.0.0.1:8087",
         atespace="agent-hermes-interactive",
         actor_template="hermes-interactive",
+    )
+    sub_cfg = sc.SubstrateConfig(
         ate_api_endpoint="https://api.ate-system.svc:443",
         ate_token_file=str(token_file),
     )
-    ctrl = sr.SubstrateController(cfg)
+    ctrl = sc.SubstrateController(cfg, sub_config=sub_cfg)
 
     async def _run() -> None:
         valid_actor = "agent-0123456789abcdef0123456789abcdef"
@@ -736,50 +740,53 @@ def _write_fake_ax(tmp_path: pathlib.Path, log_path: pathlib.Path, *, fail_exist
     return script
 
 
-def test_ax_config_from_env_and_validation() -> None:
-    cfg = sr.RouterConfig.from_env(
-        {
-            "CONTROLLER": "ax",
-            "AX_SERVER_URL": "ax-server.ax-system.svc.cluster.local:8080",
-            "AX_GATEWAY_NAME": "llmd-egress",
-            "AX_BIN": "/usr/local/bin/ax",
-            "AX_APPLY_CMD": "apply",
-            "ACTOR_PORT": "8080",
-            "ROUTER_CONNECT_URL": "https://atenet-router.ate-system.svc:8444",
-            "ACTOR_TEMPLATE": "hermes-ax",
-            "ACTOR_TEMPLATES": "hermes-ax,opencode-ax",
-        }
-    )
+def test_ax_config_from_env_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = {
+        "CONTROLLER": "ax",
+        "AX_SERVER_URL": "ax-server.ax-system.svc.cluster.local:8080",
+        "AX_GATEWAY_NAME": "llmd-egress",
+        "AX_BIN": "/usr/local/bin/ax",
+        "AX_APPLY_CMD": "apply",
+        "ACTOR_PORT": "8080",
+        "ROUTER_CONNECT_URL": "https://atenet-router.ate-system.svc:8444",
+        "ACTOR_TEMPLATE": "hermes-ax",
+        "ACTOR_TEMPLATES": "hermes-ax,opencode-ax",
+    }
+    cfg = sr.RouterConfig.from_env(env)
+    ax_cfg = axc.AXConfig.from_env(env)
     assert cfg.controller == "ax"
-    assert cfg.ax_server_url == "ax-server.ax-system.svc.cluster.local:8080"
-    assert cfg.ax_gateway_name == "llmd-egress"
-    assert cfg.ax_bin == "/usr/local/bin/ax"
-    assert cfg.ax_apply_cmd == "apply"
-    assert cfg.actor_port == 8080
-    assert cfg.router_connect_base_url == "https://atenet-router.ate-system.svc:8444"
-    assert cfg.egress_policy_path == ""
+    assert not any(hasattr(cfg, f) for f in ("ax_server_url", "ax_gateway_name", "ax_bin", "ax_apply_cmd", "ax_task_commands", "actor_port", "router_connect_url"))
+    assert ax_cfg.ax_server_url == "ax-server.ax-system.svc.cluster.local:8080"
+    assert ax_cfg.ax_gateway_name == "llmd-egress"
+    assert ax_cfg.ax_bin == "/usr/local/bin/ax"
+    assert ax_cfg.ax_apply_cmd == "apply"
+    assert ax_cfg.actor_port == 8080
+    assert ax_cfg.connect_base_url(cfg.router_base_url) == "https://atenet-router.ate-system.svc:8444"
     # AX release v0.4.0 has no `ax create`, so `apply` is the default.
-    assert sr.RouterConfig.from_env({"CONTROLLER": "ax"}).ax_apply_cmd == "apply"
-    assert sr.RouterConfig().ax_apply_cmd == "apply"
+    assert axc.AXConfig.from_env({}).ax_apply_cmd == "apply"
+    assert axc.AXConfig().ax_apply_cmd == "apply"
 
-    derived = sr.RouterConfig(controller="ax", atenet_addr="atenet-router.ate-system.svc:443", actor_port=8080)
-    assert derived.router_connect_base_url == "https://atenet-router.ate-system.svc:8444"
+    derived_cfg = sr.RouterConfig(controller="ax", atenet_addr="atenet-router.ate-system.svc:443")
+    derived_ax = axc.AXConfig(actor_port=8080)
+    assert derived_ax.connect_base_url(derived_cfg.router_base_url) == "https://atenet-router.ate-system.svc:8444"
 
+    monkeypatch.setenv("AX_SERVER_URL", "ax-server.ax-system.svc.cluster.local:8080")
     router = sr.SessionRouter(cfg)
-    assert isinstance(router.controller, sr.AXController)
+    assert isinstance(router.controller, axc.AXController)
+    assert isinstance(sr.create_controller(sr.RouterConfig(controller="substrate")), sc.SubstrateController)
 
     with pytest.raises(sr.RouterValidationError):
         sr.RouterConfig(controller="invalid")
     with pytest.raises(sr.RouterValidationError):
-        sr.RouterConfig(actor_port=0)
+        axc.AXConfig(actor_port=0)
     with pytest.raises(sr.RouterValidationError):
-        sr.RouterConfig(ax_apply_cmd="delete")
+        axc.AXConfig(ax_apply_cmd="delete")
     with pytest.raises(sr.RouterValidationError):
-        sr.RouterConfig(ax_gateway_name="INVALID_UPPER")
+        axc.AXConfig(ax_gateway_name="INVALID_UPPER")
     with pytest.raises(sr.RouterValidationError):
-        sr.RouterConfig(ax_server_url="--help")
+        axc.AXConfig(ax_server_url="--help")
     with pytest.raises(sr.RouterValidationError):
-        sr.RouterConfig(ax_server_url="ax-server:8080\nbad")
+        axc.AXConfig(ax_server_url="ax-server:8080\nbad")
 
 
 def test_ax_controller_lifecycle_create_resume_exists_and_suspend(tmp_path: pathlib.Path) -> None:
@@ -796,15 +803,17 @@ def test_ax_controller_lifecycle_create_resume_exists_and_suspend(tmp_path: path
     async def _run() -> None:
         cfg = sr.RouterConfig(
             controller="ax",
-            ax_server_url="ax-server:8080",
-            ax_gateway_name="llmd-egress",
-            ax_bin=str(fake_ax),
             atespace="agent-hermes",
             actor_template="hermes-ax",
             actor_templates=("hermes-ax", "opencode-ax"),
+        )
+        ax_cfg = axc.AXConfig(
+            ax_server_url="ax-server:8080",
+            ax_gateway_name="llmd-egress",
+            ax_bin=str(fake_ax),
             actor_port=8080,
         )
-        ctrl = sr.AXController(cfg)
+        ctrl = axc.AXController(cfg, ax_config=ax_cfg)
 
         assert await ctrl.list_actor_templates() == ["hermes-ax", "opencode-ax"]
 
@@ -848,27 +857,58 @@ def test_ax_controller_lifecycle_create_resume_exists_and_suspend(tmp_path: path
         assert len(calls) == 5
         assert calls[4]["argv"] == ["--server", "ax-server:8080", "suspend", "task", actor_name, "-a", "agent-hermes"]
 
-        # AX_APPLY_CMD=create (AX builds after google/ax#874)
+        # AX_APPLY_CMD=create (AX builds after google/ax#874) with OpenCode harness
         exists_flag.unlink()
         cfg_apply = sr.RouterConfig(
             controller="ax",
-            ax_bin=str(fake_ax),
-            ax_apply_cmd="create",
             atespace="agent-hermes",
             actor_template="opencode-ax",
+        )
+        ax_apply = axc.AXConfig(
+            ax_bin=str(fake_ax),
+            ax_apply_cmd="create",
             actor_port=8080,
             ax_gateway_name="",
         )
-        ctrl_apply = sr.AXController(cfg_apply)
+        ctrl_apply = axc.AXController(cfg_apply, ax_config=ax_apply)
         actor2 = sr.derive_actor_name("sess-ax-2", "opencode-ax")
         await ctrl_apply.create_actor(actor2, actor_template="opencode-ax")
         calls = _read_calls()
         assert calls[5]["argv"] == ["create", "-a", "agent-hermes", "-f", "-"]
         assert "gateway:" not in calls[5]["stdin"]
-        assert "commands:" not in calls[5]["stdin"]
+        assert "commands:" in calls[5]["stdin"]
+        assert "opencode serve" in calls[5]["stdin"]
+        assert "OPENCODE_CONFIG" in calls[5]["stdin"]
         assert calls[6]["argv"] == ["resume", "task", actor2, "-a", "agent-hermes"]
 
+        # Custom non-Hermes/non-OpenCode harness leaves commands unset unless AX_TASK_COMMANDS is set
+        cfg_custom = sr.RouterConfig(controller="ax", atespace="agent-hermes", actor_template="custom-ax")
+        ctrl_custom = axc.AXController(cfg_custom, ax_config=ax_apply)
+        actor3 = sr.derive_actor_name("sess-ax-3", "custom-ax")
+        await ctrl_custom.create_actor(actor3, actor_template="custom-ax")
+        calls = _read_calls()
+        assert "commands:" not in calls[7]["stdin"]
+
     asyncio.run(_run())
+
+
+class FakeAXController(axc.AXController):
+    """In-memory AXController recording lifecycle calls while preserving AX transport/retry semantics."""
+
+    def __init__(self, config: sr.RouterConfig, *, ax_config: axc.AXConfig | None = None, templates: list[str] | None = None) -> None:
+        super().__init__(config, ax_config=ax_config)
+        self.templates = list(templates if templates is not None else ["hermes-ax"])
+        self.created: list[tuple[str, str]] = []
+        self.suspended: list[str] = []
+
+    async def list_actor_templates(self) -> list[str]:
+        return list(self.templates)
+
+    async def create_actor(self, actor_name: str, *, actor_template: str) -> None:
+        self.created.append((actor_name, actor_template))
+
+    async def suspend_actor(self, actor_name: str) -> None:
+        self.suspended.append(actor_name)
 
 
 def _ax_turn_one(statuses: list[int], *, controller: str) -> tuple[int, list[int], "sr.SessionRouter", str]:
@@ -895,7 +935,11 @@ def _ax_turn_one(statuses: list[int], *, controller: str) -> tuple[int, list[int
                 wake_retry_attempts=16,
                 wake_retry_delay_seconds=0.0,
             )
-            ctrl = FakeSubstrateController(cfg, templates=["hermes-ax"])
+            ctrl: sr.ActorController = (
+                FakeAXController(cfg, ax_config=axc.AXConfig(actor_port=80), templates=["hermes-ax"])
+                if controller == "ax"
+                else FakeSubstrateController(cfg, templates=["hermes-ax"])
+            )
             app = sr.create_app(cfg, controller=ctrl, start_background_tasks=False)
             async with TestClient(TestServer(app)) as client:
                 r = await client.post(
@@ -934,9 +978,17 @@ def test_ax_actor_is_running_after_resume_even_if_turn_fails() -> None:
 
 
 def test_ax_manifest_uses_apply_and_30s_wake_retry_budget() -> None:
-    text = (_ROUTER_DIR.parent / "deploy" / "ax" / "session-router-ax.yaml").read_text(encoding="utf-8")
-    env = dict(re.findall(r'- name: ([A-Z_]+)\n\s+value: "([^"]*)"', text))
+    deploy_sh = _ROUTER_DIR.parent / "deploy" / "deploy.sh"
+    res = subprocess.run(
+        [str(deploy_sh), "--frontend", "adk-web", "--controller", "ax", "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    env = dict(re.findall(r'- name: ([A-Z_]+)\n\s+value: "([^"]*)"', res.stdout))
+    assert env["CONTROLLER"] == "ax"
     assert env["AX_APPLY_CMD"] == "apply"
+    assert env["ACTOR_PORT"] == "8080"
     assert int(env["WAKE_RETRY_ATTEMPTS"]) * float(env["WAKE_RETRY_DELAY_SECONDS"]) >= 30
 
 
@@ -1025,13 +1077,15 @@ def test_http_connect_forwarding_non_streaming_streaming_and_retry() -> None:
                 atespace="agent-hermes",
                 actor_template="hermes-ax",
                 actor_templates=("hermes-ax",),
-                actor_port=8080,
-                router_connect_url=f"http://127.0.0.1:{proxy_port}",
                 hermes_api_key="connect-secret",
                 wake_retry_attempts=3,
                 wake_retry_delay_seconds=0.01,
             )
-            ctrl = FakeSubstrateController(cfg, templates=["hermes-ax"])
+            ax_cfg = axc.AXConfig(
+                actor_port=8080,
+                router_connect_url=f"http://127.0.0.1:{proxy_port}",
+            )
+            ctrl = FakeAXController(cfg, ax_config=ax_cfg, templates=["hermes-ax"])
             app = sr.create_app(cfg, controller=ctrl, start_background_tasks=False)
             session_id = "sess-connect-1"
             expected_actor = sr.derive_actor_name(session_id, "hermes-ax")
@@ -1095,7 +1149,7 @@ def test_http_connect_rejects_header_crlf_injection() -> None:
         proxy_srv = await asyncio.start_server(handle_proxy, "127.0.0.1", 0)
         proxy_port = proxy_srv.sockets[0].getsockname()[1]
         async with proxy_srv:
-            ctx = sr._ConnectPostContext(
+            ctx = axc._ConnectPostContext(
                 f"http://127.0.0.1:{proxy_port}",
                 actor_name="agent-" + "0" * 32,
                 actor_port=8080,
@@ -1114,22 +1168,22 @@ def test_http_connect_rejects_header_crlf_injection() -> None:
 
 
 def test_default_hermes_commands_and_toolsets_config(tmp_path: pathlib.Path) -> None:
-    default_cfg = sr.RouterConfig.from_env({"CONTROLLER": "ax"})
+    default_cfg = axc.AXConfig.from_env({})
     assert default_cfg.hermes_toolsets == ("terminal", "file")
 
-    custom_cfg = sr.RouterConfig.from_env({"CONTROLLER": "ax", "HERMES_TOOLSETS": " terminal , file , terminal , web "})
+    custom_cfg = axc.AXConfig.from_env({"HERMES_TOOLSETS": " terminal , file , terminal , web "})
     assert custom_cfg.hermes_toolsets == ("terminal", "file", "web")
 
-    empty_cfg = sr.RouterConfig.from_env({"CONTROLLER": "ax", "HERMES_TOOLSETS": ""})
+    empty_cfg = axc.AXConfig.from_env({"HERMES_TOOLSETS": ""})
     assert empty_cfg.hermes_toolsets == ()
 
     for bad in ("bad tool", "UPPER", "terminal;rm", "a'b"):
         with pytest.raises(sr.RouterValidationError):
-            sr.RouterConfig.from_env({"HERMES_TOOLSETS": bad})
+            axc.AXConfig.from_env({"HERMES_TOOLSETS": bad})
         with pytest.raises(sr.RouterValidationError):
-            sr._default_hermes_commands([bad])
+            axc._default_hermes_commands([bad])
 
-    cmds = sr._default_hermes_commands()
+    cmds = axc._default_hermes_commands()
     assert cmds[:2] == ["/bin/sh", "-c"]
     assert all("\n" not in arg and "\r" not in arg for arg in cmds)
     script = cmds[2]
@@ -1207,7 +1261,7 @@ def test_default_hermes_commands_and_toolsets_config(tmp_path: pathlib.Path) -> 
     # Verify empty and custom toolset overrides also render cleanly.
     for toolsets, expected_line in (([], "  api_server: []\n"), (["terminal", "web"], '  api_server: ["terminal", "web"]\n')):
         ts_script = (
-            sr._default_hermes_commands(toolsets)[2]
+            axc._default_hermes_commands(toolsets)[2]
             .replace("/opt/hermes", str(opt_dir))
             .replace("/workspace", str(ws_dir))
         )
@@ -1219,16 +1273,16 @@ def test_default_hermes_commands_and_toolsets_config(tmp_path: pathlib.Path) -> 
 def test_ax_controller_timeout_and_connect_aexit_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = sr.RouterConfig(controller="ax")
     monkeypatch.delenv("AX_COMMAND_TIMEOUT_SECONDS", raising=False)
-    assert sr.AXController(cfg)._timeout == 120.0
-    assert sr.AXController(cfg, command_timeout=45.0)._timeout == 45.0
+    assert axc.AXController(cfg)._timeout == 120.0
+    assert axc.AXController(cfg, command_timeout=45.0)._timeout == 45.0
 
     monkeypatch.setenv("AX_COMMAND_TIMEOUT_SECONDS", "240")
-    assert sr.AXController(cfg)._timeout == 240.0
+    assert axc.AXController(cfg)._timeout == 240.0
 
     for bad in ("0", "-5", "abc", "inf"):
         monkeypatch.setenv("AX_COMMAND_TIMEOUT_SECONDS", bad)
         with pytest.raises(sr.RouterValidationError):
-            sr.AXController(cfg)
+            axc.AXController(cfg)
     monkeypatch.delenv("AX_COMMAND_TIMEOUT_SECONDS", raising=False)
 
     seen_timeouts: list[float | None] = []
@@ -1247,7 +1301,7 @@ def test_ax_controller_timeout_and_connect_aexit_timeout(monkeypatch: pytest.Mon
         raise asyncio.TimeoutError()
 
     monkeypatch.setattr(asyncio, "wait_for", _fake_wait_for)
-    ctx = sr._ConnectPostContext(
+    ctx = axc._ConnectPostContext(
         "http://127.0.0.1:8444",
         actor_name="agent-" + "0" * 32,
         actor_port=8080,
@@ -1270,7 +1324,7 @@ def test_connect_body_reader_strict_chunked_and_content_length() -> None:
         reader = asyncio.StreamReader()
         reader.feed_data(payload)
         reader.feed_eof()
-        body = sr._ConnectBodyReader(reader, sr._CaseInsensitiveHeaders(headers), sr.time.monotonic() + 5.0)
+        body = axc._ConnectBodyReader(reader, axc._CaseInsensitiveHeaders(headers), axc.time.monotonic() + 5.0)
         return b"".join([chunk async for chunk in body.iter_any()])
 
     async def _run() -> None:
@@ -1297,3 +1351,90 @@ def test_connect_body_reader_strict_chunked_and_content_length() -> None:
                 await _read_all([("Transfer-Encoding", "chunked")], bad_chunked)
 
     asyncio.run(_run())
+
+
+def test_core_server_has_no_ax_controller_branches() -> None:
+    server_src = (_ROUTER_DIR / "server.py").read_text(encoding="utf-8")
+    assert 'controller == "ax"' not in server_src
+    assert "ax_server_url" not in server_src
+    assert "actor_port" not in server_src
+
+
+def test_default_opencode_commands_for_ax(tmp_path: pathlib.Path) -> None:
+    cmds = axc._default_opencode_commands()
+    assert cmds[:2] == ["/bin/sh", "-c"]
+    assert all("\n" not in arg and "\r" not in arg for arg in cmds)
+    script = cmds[2]
+    assert "OPENCODE_CONFIG=/workspace/.config/opencode/opencode.json" in script
+    assert "OPENCODE_SESSIONS_FILE=/workspace/.opencode-sessions.json" in script
+
+    # Exercise both the llm-d adapter path and the stock `opencode serve` fallback.
+    opt_dir = tmp_path / "opt-opencode"
+    opt_dir.mkdir()
+    (opt_dir / "opencode.json.tmpl").write_text(
+        json.dumps(
+            {
+                "model": "llmd/${MODEL_NAME}",
+                "provider": {
+                    "llmd": {
+                        "models": {
+                            "${MODEL_NAME}": {
+                                "name": "${MODEL_NAME}",
+                                "limit": {"context": 65536, "output": 4096},
+                            }
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    adapter_capture = tmp_path / "adapter-invoked.json"
+    (opt_dir / "adapter.py").write_text(
+        "import json, os, sys\n"
+        f"open({str(adapter_capture)!r}, 'w', encoding='utf-8').write(json.dumps("
+        "{'argv': sys.argv[1:], 'OPENCODE_CONFIG': os.environ.get('OPENCODE_CONFIG'), "
+        "'OPENCODE_SESSIONS_FILE': os.environ.get('OPENCODE_SESSIONS_FILE'), "
+        "'API_SERVER_PORT': os.environ.get('API_SERVER_PORT')}))\n",
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    opencode_capture = tmp_path / "opencode-serve.json"
+    fake_opencode = bin_dir / "opencode"
+    fake_opencode.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        f"open({str(opencode_capture)!r}, 'w', encoding='utf-8').write(json.dumps("
+        "{'argv': sys.argv[1:], 'HOME': os.environ.get('HOME')}))\n",
+        encoding="utf-8",
+    )
+    fake_opencode.chmod(0o755)
+
+    ws_dir = tmp_path / "workspace"
+    relocated_adapter_script = script.replace("/opt/opencode", str(opt_dir)).replace("/workspace", str(ws_dir))
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "MODEL_NAME": "Qwen/Qwen3-32B",
+        "CONTEXT_LENGTH": "65536",
+        "MAX_TOKENS": "2048",
+        "API_SERVER_PORT": "8080",
+    }
+    res = subprocess.run(["/bin/sh", "-c", relocated_adapter_script], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+    rendered_cfg = json.loads((ws_dir / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
+    assert rendered_cfg["model"] == "llmd/Qwen/Qwen3-32B"
+    adapter_data = json.loads(adapter_capture.read_text(encoding="utf-8"))
+    assert adapter_data["argv"][:1] == ["--opencode-pid"]
+    assert adapter_data["OPENCODE_CONFIG"] == str(ws_dir / ".config" / "opencode" / "opencode.json")
+    assert adapter_data["OPENCODE_SESSIONS_FILE"] == str(ws_dir / ".opencode-sessions.json")
+    assert adapter_data["API_SERVER_PORT"] == "8080"
+
+    # Fallback when /opt/opencode/adapter.py does not exist (plain opencode image)
+    fallback_script = script.replace("/opt/opencode", str(tmp_path / "missing-opt")).replace("/workspace", str(ws_dir))
+    res_fb = subprocess.run(["/bin/sh", "-c", fallback_script], env=env, capture_output=True, text=True, check=False)
+    assert res_fb.returncode == 0, res_fb.stderr
+    serve_data = json.loads(opencode_capture.read_text(encoding="utf-8"))
+    assert serve_data == {"argv": ["serve", "--hostname", "0.0.0.0", "--port", "8080"], "HOME": str(ws_dir)}

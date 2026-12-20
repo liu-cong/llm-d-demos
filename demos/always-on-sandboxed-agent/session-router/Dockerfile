@@ -57,7 +57,7 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY server.py test_server.py /app/
+COPY server.py substrate_controller.py ax_controller.py test_server.py /app/
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin router \
     && chown -R 10001:10001 /app
