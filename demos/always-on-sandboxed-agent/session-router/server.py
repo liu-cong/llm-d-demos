@@ -117,13 +117,13 @@ class RouterConfig:
 
     def resolve_hermes_api_key(self, actor_template: str | None = None) -> str | None:
         tpl = (actor_template.strip() if actor_template and actor_template.strip() else self.actor_template).lower()
-        if tpl != "hermes" and not tpl.startswith("hermes-"):
-            return None
         if self.hermes_api_key.strip():
             return self.hermes_api_key.strip()
         p = pathlib.Path(self.hermes_key_file)
         if p.is_file() and (key := p.read_text(encoding="utf-8").strip()):
             return key
+        if tpl != "hermes" and not tpl.startswith("hermes-"):
+            return None
         if self.local_demo_mode:
             return "local-demo-key"
         raise RuntimeError("HERMES_API_KEY is not configured")
@@ -533,9 +533,10 @@ class SessionRouter:
                     continue
                 break
             assert resp is not None
+            if resp.status not in retry_statuses:
+                woke_ok = True
             if resp.status != 200:
                 return _err(f"Actor returned HTTP {resp.status}", 502, detail=(await resp.text())[:500])
-            woke_ok = True
             if not wants_stream:
                 raw = await resp.read()
                 if hdr := resp.headers.get("X-Agent-Turn-Trace"):

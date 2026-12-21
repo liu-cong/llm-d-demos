@@ -321,6 +321,43 @@ def test_idle_suspender_suspends_idle_running_actors_only() -> None:
     asyncio.run(_run())
 
 
+def test_woken_actor_non_200_still_tracks_running_for_idle_suspend() -> None:
+    async def unauthorized_actor(_req: web.Request) -> web.Response:
+        return web.Response(status=401, text="unauthorized")
+
+    async def _run() -> None:
+        now = [1000.0]
+        actor_app = web.Application()
+        actor_app.router.add_post("/v1/chat/completions", unauthorized_actor)
+        async with TestServer(actor_app) as actor_srv:
+            cfg = sr.RouterConfig(
+                atenet_addr=str(actor_srv.make_url("")).rstrip("/"),
+                actor_template="opencode",
+                egress_policy_path="",
+                idle_timeout_seconds=60.0,
+            )
+            ctrl = FakeSubstrateController(cfg, templates=["opencode"])
+            app = sr.create_app(cfg, controller=ctrl, clock=lambda: now[0], start_background_tasks=False)
+            router = app[sr.ROUTER_KEY]
+            async with TestClient(TestServer(app)) as client:
+                r = await client.post(
+                    "/v1/chat/completions",
+                    headers={"X-Session-Id": "chat-401-suspend"},
+                    json={"model": "opencode", "messages": [{"role": "user", "content": "ping"}]},
+                )
+                assert r.status == 502
+                actor_name = sr.derive_actor_name("chat-401-suspend", "opencode")
+                assert router.actors[actor_name].state == "RUNNING"
+                assert router.actors[actor_name].inflight == 0
+
+                now[0] += 61.0
+                assert await router.idle_suspender.run_once() == [actor_name]
+                assert ctrl.suspended == [actor_name]
+                assert router.actors[actor_name].state == "SUSPENDED"
+
+    asyncio.run(_run())
+
+
 def test_unreachable_upstream_returns_502_and_releases_inflight() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -618,7 +655,9 @@ def test_optional_hermes_api_key_by_template(tmp_path: pathlib.Path) -> None:
             with pytest.raises(RuntimeError, match="HERMES_API_KEY"):
                 cfg.resolve_hermes_api_key("Hermes")
 
-            # Non-Hermes templates never receive Authorization even when hermes_api_key or local_demo_mode is set.
+            # Non-Hermes templates receive Authorization when a key is configured
+            # (needed by opencode-actor / opencode-ax when API_SERVER_KEY is set),
+            # while local_demo_mode still restricts its synthetic key to Hermes.
             cfg_with_key = sr.RouterConfig(
                 atenet_addr=str(actor_srv.make_url("")).rstrip("/"),
                 actor_template="hermes",
@@ -628,7 +667,7 @@ def test_optional_hermes_api_key_by_template(tmp_path: pathlib.Path) -> None:
                 local_demo_mode=False,
             )
             assert cfg_with_key.resolve_hermes_api_key("Hermes") == "secret-hermes-key"
-            assert cfg_with_key.resolve_hermes_api_key("opencode") is None
+            assert cfg_with_key.resolve_hermes_api_key("opencode") == "secret-hermes-key"
             app_with_key = sr.create_app(
                 cfg_with_key,
                 controller=FakeSubstrateController(cfg_with_key, templates=["hermes", "opencode"]),
@@ -642,7 +681,7 @@ def test_optional_hermes_api_key_by_template(tmp_path: pathlib.Path) -> None:
                 )
                 assert r_key_oc.status == 200
                 assert len(captured) == 2
-                assert "Authorization" not in captured[1]["headers"]
+                assert captured[1]["headers"]["Authorization"] == "Bearer secret-hermes-key"
 
             cfg_local = sr.RouterConfig(
                 atenet_addr=str(actor_srv.make_url("")).rstrip("/"),
