@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -14,6 +15,7 @@ import os
 import pathlib
 import re
 import ssl
+import sys
 import time
 from typing import Any, AsyncIterator
 import uuid
@@ -33,7 +35,7 @@ class RouterValidationError(ValueError):
 
 
 class SubstrateCommandError(RuntimeError):
-    """Raised when a kubectl-ate lifecycle command fails."""
+    """Raised when a sandbox controller CLI command fails."""
 
 
 def _err(message: str, status: int, detail: str = "") -> web.Response:
@@ -43,7 +45,7 @@ def _err(message: str, status: int, detail: str = "") -> web.Response:
     return web.json_response({"error": err}, status=status)
 
 
-def _num(src: dict[str, str], key: str, default: Any, kind: type) -> Any:
+def _num(src: Mapping[str, str], key: str, default: Any, kind: type) -> Any:
     raw = src.get(key, "").strip()
     if not raw:
         return default
@@ -58,6 +60,8 @@ def _num(src: dict[str, str], key: str, default: Any, kind: type) -> Any:
 
 @dataclass(frozen=True)
 class RouterConfig:
+    """Shared proxy configuration independent of sandbox controller implementation."""
+
     port: int = 8090
     host: str = "0.0.0.0"
     atenet_addr: str = "atenet-router.ate-system.svc:443"
@@ -77,8 +81,7 @@ class RouterConfig:
     wake_retry_attempts: int = 3
     wake_retry_delay_seconds: float = 2.0
     template_cache_ttl_seconds: float = 15.0
-    ate_api_endpoint: str = ""
-    ate_token_file: str = "/var/run/ate/token"
+    controller: str = "substrate"
     local_demo_mode: bool = False
 
     def __post_init__(self) -> None:
@@ -104,6 +107,8 @@ class RouterConfig:
             raise RouterValidationError("Invalid wake retry configuration")
         if not self.atenet_addr.strip():
             raise RouterValidationError("ATENET_ADDR must not be empty")
+        if self.controller not in _CONTROLLER_FACTORIES:
+            raise RouterValidationError(f"CONTROLLER must be one of {tuple(_CONTROLLER_FACTORIES)}, got {self.controller!r}")
 
     @property
     def router_base_url(self) -> str:
@@ -112,24 +117,27 @@ class RouterConfig:
 
     def resolve_hermes_api_key(self, actor_template: str | None = None) -> str | None:
         tpl = (actor_template.strip() if actor_template and actor_template.strip() else self.actor_template).lower()
-        if tpl != "hermes" and not tpl.startswith("hermes-"):
-            return None
         if self.hermes_api_key.strip():
             return self.hermes_api_key.strip()
         p = pathlib.Path(self.hermes_key_file)
         if p.is_file() and (key := p.read_text(encoding="utf-8").strip()):
             return key
+        if tpl != "hermes" and not tpl.startswith("hermes-"):
+            return None
         if self.local_demo_mode:
             return "local-demo-key"
         raise RuntimeError("HERMES_API_KEY is not configured")
 
     @classmethod
-    def from_env(cls, env: dict[str, str] | None = None) -> "RouterConfig":
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "RouterConfig":
         src = os.environ if env is None else env
-        g = lambda k, d: src.get(k, d).strip() or d
+
+        def _env_or_default(key: str, default: str) -> str:
+            return src.get(key, default).strip() or default
+
         local = src.get("LOCAL_DEMO_MODE", "").strip().lower() in ("1", "true", "yes", "on")
         local_actor = src.get("LOCAL_ACTOR_URL", "").strip()
-        addr = local_actor if (local and local_actor) else g(
+        addr = local_actor if (local and local_actor) else _env_or_default(
             "ATENET_ADDR",
             "http://127.0.0.1:8087" if local else "atenet-router.ate-system.svc:443",
         )
@@ -137,51 +145,31 @@ class RouterConfig:
         raw_templates = tuple(t.strip() for t in src.get("ACTOR_TEMPLATES", "").split(",") if t.strip())
         return cls(
             port=_num(src, "PORT", 8090, int),
-            host=g("HOST", "0.0.0.0"),
+            host=_env_or_default("HOST", "0.0.0.0"),
             atenet_addr=addr,
-            router_cert_dir=g("ROUTER_CERT_DIR", "/run/router-client"),
-            atespace=g("ATESPACE", "local-demo" if local else "agent-hermes-interactive"),
-            actor_template=g("ACTOR_TEMPLATE", "hermes"),
+            router_cert_dir=_env_or_default("ROUTER_CERT_DIR", "/run/router-client"),
+            atespace=_env_or_default("ATESPACE", "local-demo" if local else "agent-hermes-interactive"),
+            actor_template=_env_or_default("ACTOR_TEMPLATE", "hermes"),
             actor_templates=raw_templates or default_templates,
             egress_policy_path=src["EGRESS_POLICY_PATH"].strip() if "EGRESS_POLICY_PATH" in src else ("" if local else "/etc/session-router/egress-policy.yaml"),
-            hermes_key_file=g("HERMES_KEY_FILE", "/var/run/secrets/hermes/HERMES_API_KEY"),
+            hermes_key_file=_env_or_default("HERMES_KEY_FILE", "/var/run/secrets/hermes/HERMES_API_KEY"),
             hermes_api_key=src.get("HERMES_API_KEY", "").strip(),
-            model_name=g("MODEL_NAME", "Qwen/Qwen3-32B"),
-            inference_objective=g("INFERENCE_OBJECTIVE", "premium-traffic"),
-            session_id_header=g("SESSION_ID_HEADER", "X-Session-Id"),
+            model_name=_env_or_default("MODEL_NAME", "Qwen/Qwen3-32B"),
+            inference_objective=_env_or_default("INFERENCE_OBJECTIVE", "premium-traffic"),
+            session_id_header=_env_or_default("SESSION_ID_HEADER", "X-Session-Id"),
             idle_timeout_seconds=_num(src, "IDLE_TIMEOUT_SECONDS", 60.0, float),
             idle_poll_interval_seconds=_num(src, "IDLE_POLL_INTERVAL_SECONDS", 5.0, float),
             router_timeout_seconds=_num(src, "ROUTER_TIMEOUT_SECONDS", 600.0, float),
             wake_retry_attempts=_num(src, "WAKE_RETRY_ATTEMPTS", 3, int),
             wake_retry_delay_seconds=_num(src, "WAKE_RETRY_DELAY_SECONDS", 2.0, float),
             template_cache_ttl_seconds=_num(src, "TEMPLATE_CACHE_TTL_SECONDS", 15.0, float),
-            ate_api_endpoint=src.get("ATE_API_ENDPOINT", "").strip(),
-            ate_token_file=src.get("ATE_TOKEN_FILE", "/var/run/ate/token").strip(),
+            controller=_env_or_default("CONTROLLER", "substrate").lower(),
             local_demo_mode=local,
         )
 
 
 def derive_actor_name(session_id: str, actor_template: str) -> str:
     return f"agent-{hashlib.sha256(f'{session_id}\0{actor_template}'.encode()).hexdigest()[:32]}"
-
-
-def parse_actor_template_names(raw_json: str) -> list[str]:
-    """Extract only K8s-safe template names from kubectl-ate JSON (never env/secrets)."""
-    try:
-        data = json.loads(raw_json)
-    except ValueError as exc:
-        raise SubstrateCommandError(f"Invalid actor-templates JSON: {exc}") from exc
-    items = data if isinstance(data, list) else (
-        (data.get("items") or data.get("actorTemplates") or data.get("actor_templates") or ([data] if "metadata" in data else []))
-        if isinstance(data, dict) else []
-    )
-    names: list[str] = []
-    for item in items:
-        if isinstance(item, dict) and isinstance(item.get("metadata"), dict):
-            name = str(item["metadata"].get("name") or "").strip()
-            if name and _K8S_NAME_RE.fullmatch(name) and name not in names:
-                names.append(name)
-    return names
 
 
 def format_tool_progress_markdown(raw_data: str) -> str | None:
@@ -207,7 +195,7 @@ def format_tool_progress_markdown(raw_data: str) -> str | None:
     return f"\n> *Running tool `{tool}`: `{label}`...*\n" if label else f"\n> *Running tool `{tool}`...*\n"
 
 
-async def iter_sse_frames(content: aiohttp.StreamReader, deadline: float) -> AsyncIterator[tuple[str | None, str]]:
+async def iter_sse_frames(content: Any, deadline: float) -> AsyncIterator[tuple[str | None, str]]:
     """Incrementally yield `(event_name, data_str)` SSE frames within deadline."""
     buf, event, data, size, drop = bytearray(), None, [], 0, False
     async for chunk in content.iter_any():
@@ -238,65 +226,71 @@ async def iter_sse_frames(content: aiohttp.StreamReader, deadline: float) -> Asy
         yield (event, "\n".join(data))
 
 
-class SubstrateController:
-    """Manages Agent Substrate ActorTemplate discovery and actor lifecycle."""
+class ActorController:
+    """Controller interface abstracting sandbox lifecycle and transport details."""
+
+    retry_statuses: tuple[int, ...] = (503, 504)
+    starts_running_on_create: bool = False
 
     def __init__(self, config: RouterConfig, *, command_timeout: float = 30.0) -> None:
         self._cfg, self._timeout = config, command_timeout
         self.suspended_actors: list[str] = []
 
-    async def _run(self, subargs: list[str], *, ignore_exists: bool = False) -> str:
-        argv = ["kubectl", "ate"]
-        if self._cfg.ate_api_endpoint:
-            argv.extend(["--endpoint", self._cfg.ate_api_endpoint])
-        if self._cfg.ate_token_file and (tp := pathlib.Path(self._cfg.ate_token_file)).is_file():
-            argv.extend(["--token-file", str(tp)])
-        proc = await asyncio.create_subprocess_exec(*(argv + subargs), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self._timeout)
-        except asyncio.TimeoutError as exc:
-            proc.kill()
-            await proc.wait()
-            raise SubstrateCommandError(f"kubectl ate timed out after {self._timeout:.0f}s") from exc
-        out, err = stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace").strip()
-        if proc.returncode != 0:
-            msg = err or out.strip()
-            if ignore_exists and "already exists" in msg.lower():
-                return out
-            raise SubstrateCommandError(f"kubectl ate exited {proc.returncode}: {msg}")
-        return out
+    @property
+    def tls_target_url(self) -> str:
+        return self._cfg.router_base_url
 
     async def list_actor_templates(self) -> list[str]:
-        if self._cfg.local_demo_mode:
-            return list(self._cfg.actor_templates or (self._cfg.actor_template,))
-        return parse_actor_template_names(await self._run(["get", "actor-templates", "-a", self._cfg.atespace, "-o", "json"]))
+        raise NotImplementedError
 
     async def create_actor(self, actor_name: str, *, actor_template: str) -> None:
-        if self._cfg.local_demo_mode:
-            return
-        if not _ACTOR_NAME_RE.fullmatch(actor_name):
-            raise RouterValidationError(f"Invalid actor_name: {actor_name!r}")
-        if not _K8S_NAME_RE.fullmatch(actor_template):
-            raise RouterValidationError(f"Invalid actor_template: {actor_template!r}")
-        await self._run(["create", "actor", "-a", self._cfg.atespace, "--template", actor_template, actor_name], ignore_exists=True)
+        raise NotImplementedError
 
     async def apply_egress_policy(self, actor_name: str, policy_path: str) -> None:
-        if self._cfg.local_demo_mode or not policy_path:
-            return
-        if not _K8S_NAME_RE.fullmatch(actor_name):
-            raise RouterValidationError(f"Invalid actor_name: {actor_name!r}")
-        resolved = str(pathlib.Path(policy_path).resolve())
-        if not os.path.isfile(resolved):
-            raise SubstrateCommandError(f"EgressPolicy file not found: {resolved}")
-        await self._run(["create", "egress-policy", actor_name, "-a", self._cfg.atespace, "-f", resolved], ignore_exists=True)
+        raise NotImplementedError
 
     async def suspend_actor(self, actor_name: str) -> None:
-        if self._cfg.local_demo_mode:
-            self.suspended_actors.append(actor_name)
-            return
-        if not _ACTOR_NAME_RE.fullmatch(actor_name):
-            raise RouterValidationError(f"Invalid actor_name: {actor_name!r}")
-        await self._run(["suspend", "actor", "-a", self._cfg.atespace, actor_name])
+        raise NotImplementedError
+
+    def open_chat_post(
+        self,
+        http: aiohttp.ClientSession,
+        *,
+        actor_name: str,
+        path: str,
+        json_body: dict[str, Any],
+        headers: dict[str, str],
+        ssl_param: ssl.SSLContext | bool,
+        timeout: float,
+    ) -> Any:
+        url = f"{self._cfg.router_base_url}{path}"
+        return http.post(url, json=json_body, headers=headers, ssl=ssl_param, timeout=aiohttp.ClientTimeout(total=timeout))
+
+
+def _load_substrate_controller(config: RouterConfig, env: Mapping[str, str] | None) -> ActorController:
+    from substrate_controller import SubstrateConfig, SubstrateController
+
+    return SubstrateController(config, sub_config=SubstrateConfig.from_env(env))
+
+
+def _load_ax_controller(config: RouterConfig, env: Mapping[str, str] | None) -> ActorController:
+    from ax_controller import AXConfig, AXController
+
+    return AXController(config, ax_config=AXConfig.from_env(env))
+
+
+_CONTROLLER_FACTORIES: dict[str, Callable[[RouterConfig, Mapping[str, str] | None], ActorController]] = {
+    "substrate": _load_substrate_controller,
+    "ax": _load_ax_controller,
+}
+
+
+def create_controller(config: RouterConfig, *, env: Mapping[str, str] | None = None) -> ActorController:
+    """Instantiate the configured sandbox controller module."""
+    factory = _CONTROLLER_FACTORIES.get(config.controller)
+    if factory is None:
+        raise RouterValidationError(f"Unsupported CONTROLLER: {config.controller!r}")
+    return factory(config, env)
 
 
 @dataclass
@@ -358,9 +352,11 @@ class IdleSuspender:
 
 
 class SessionRouter:
-    def __init__(self, config: RouterConfig, *, controller: SubstrateController | None = None, clock=time.time) -> None:
+    """OpenAI-compatible proxy routing chats to per-session sandbox actors."""
+
+    def __init__(self, config: RouterConfig, *, controller: ActorController | None = None, clock: Callable[[], float] = time.time) -> None:
         self.config, self.clock = config, clock
-        self.controller = controller or SubstrateController(config)
+        self.controller = controller if controller is not None else create_controller(config)
         self.actors: dict[str, ActorEntry] = {}
         self._http: aiohttp.ClientSession | None = None
         self._tls_cache: tuple[Any, ssl.SSLContext] | None = None
@@ -372,6 +368,10 @@ class SessionRouter:
         if self._http is None or self._http.closed:
             self._http = aiohttp.ClientSession()
         return self._http
+
+    def init_http(self) -> None:
+        if self._http is None or self._http.closed:
+            self._http = aiohttp.ClientSession()
 
     def _get_ssl_param(self, base_url: str) -> ssl.SSLContext | bool:
         if base_url.startswith("http://"):
@@ -416,6 +416,7 @@ class SessionRouter:
     async def handle_root(self, _req: web.Request) -> web.Response:
         return web.json_response({
             "service": "always-on-sandboxed-agent session-router",
+            "controller": self.config.controller,
             "mode": "simulator" if self.config.local_demo_mode else "live",
             "simulated": self.config.local_demo_mode,
             "atespace": self.config.atespace,
@@ -475,7 +476,7 @@ class SessionRouter:
             return _err("Invalid x-llm-d-inference-objective", 400)
         try:
             api_key = self.config.resolve_hermes_api_key(chosen)
-            ssl_param = self._get_ssl_param(self.config.router_base_url)
+            ssl_param = self._get_ssl_param(self.controller.tls_target_url)
         except RuntimeError as exc:
             return _err(str(exc), 500)
 
@@ -490,7 +491,6 @@ class SessionRouter:
         }
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        url = f"{self.config.router_base_url}/v1/chat/completions"
         entry = self.actors.setdefault(actor_name, ActorEntry(actor_name, session_id, chosen, self.clock()))
         try:
             async with entry.lock:
@@ -498,21 +498,32 @@ class SessionRouter:
                     await self.controller.create_actor(actor_name, actor_template=chosen)
                     await self.controller.apply_egress_policy(actor_name, self.config.egress_policy_path)
                     entry.created = True
+                    if self.controller.starts_running_on_create:
+                        entry.state = "RUNNING"
                 entry.last_active_at = self.clock()
                 entry.inflight += 1
         except Exception as exc:
             return _err(f"Actor provisioning failed: {exc}", 502)
 
+        retry_statuses = self.controller.retry_statuses
         cm, resp, woke_ok = None, None, False
         try:
             deadline = time.monotonic() + self.config.router_timeout_seconds
             for attempt in range(1, self.config.wake_retry_attempts + 1):
                 if (rem := deadline - time.monotonic()) <= 0:
                     raise asyncio.TimeoutError()
-                pending_cm = self.http.post(url, json=req_body, headers=headers, ssl=ssl_param, timeout=aiohttp.ClientTimeout(total=rem))
+                pending_cm = self.controller.open_chat_post(
+                    self.http,
+                    actor_name=actor_name,
+                    path="/v1/chat/completions",
+                    json_body=req_body,
+                    headers=headers,
+                    ssl_param=ssl_param,
+                    timeout=rem,
+                )
                 resp = await pending_cm.__aenter__()
                 cm = pending_cm
-                if resp.status in (503, 504) and attempt < self.config.wake_retry_attempts:
+                if resp.status in retry_statuses and attempt < self.config.wake_retry_attempts:
                     LOGGER.warning("Actor wake HTTP %d for %s/%s (%d/%d); retrying", resp.status, self.config.atespace, actor_name, attempt, self.config.wake_retry_attempts)
                     closing_cm = cm
                     cm, resp = None, None
@@ -522,9 +533,10 @@ class SessionRouter:
                     continue
                 break
             assert resp is not None
+            if resp.status not in retry_statuses:
+                woke_ok = True
             if resp.status != 200:
                 return _err(f"Actor returned HTTP {resp.status}", 502, detail=(await resp.text())[:500])
-            woke_ok = True
             if not wants_stream:
                 raw = await resp.read()
                 if hdr := resp.headers.get("X-Agent-Turn-Trace"):
@@ -549,7 +561,7 @@ class SessionRouter:
                 entry.inflight = max(0, entry.inflight - 1)
 
     async def _stream_response(
-        self, request: web.Request, resp: aiohttp.ClientResponse, *, actor_name: str, model: str, deadline: float
+        self, request: web.Request, resp: Any, *, actor_name: str, model: str, deadline: float
     ) -> web.StreamResponse:
         stream = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         await stream.prepare(request)
@@ -595,7 +607,7 @@ class SessionRouter:
         return stream
 
     async def on_startup(self, _app: web.Application) -> None:
-        self._http = aiohttp.ClientSession()
+        self.init_http()
         self.idle_suspender.start()
 
     async def on_cleanup(self, _app: web.Application) -> None:
@@ -607,7 +619,13 @@ class SessionRouter:
 ROUTER_KEY = web.AppKey("session_router", SessionRouter)
 
 
-def create_app(config: RouterConfig | None = None, *, controller: SubstrateController | None = None, clock=time.time, start_background_tasks: bool = True) -> web.Application:
+def create_app(
+    config: RouterConfig | None = None,
+    *,
+    controller: ActorController | None = None,
+    clock: Callable[[], float] = time.time,
+    start_background_tasks: bool = True,
+) -> web.Application:
     cfg = config or RouterConfig.from_env()
     router = SessionRouter(cfg, controller=controller, clock=clock)
     app = web.Application()
@@ -623,7 +641,7 @@ def create_app(config: RouterConfig | None = None, *, controller: SubstrateContr
         app.on_startup.append(router.on_startup)
     else:
         async def _init_http(_app: web.Application) -> None:
-            router._http = aiohttp.ClientSession()
+            router.init_http()
         app.on_startup.append(_init_http)
     app.on_cleanup.append(router.on_cleanup)
     return app
@@ -632,9 +650,10 @@ def create_app(config: RouterConfig | None = None, *, controller: SubstrateContr
 def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = RouterConfig.from_env()
-    LOGGER.info("Starting session-router on %s:%d (atespace=%s, template=%s, local_demo=%s)", cfg.host, cfg.port, cfg.atespace, cfg.actor_template, cfg.local_demo_mode)
+    LOGGER.info("Starting session-router on %s:%d (controller=%s, atespace=%s, template=%s, local_demo=%s)", cfg.host, cfg.port, cfg.controller, cfg.atespace, cfg.actor_template, cfg.local_demo_mode)
     web.run_app(create_app(cfg), host=cfg.host, port=cfg.port, access_log=None)
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("server", sys.modules[__name__])
     main()
