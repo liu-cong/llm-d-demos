@@ -38,7 +38,7 @@ An interactive cloud-hosted coding agent stack composed from five off-the-shelf 
 | `frontends/adk-web/` | Google ADK Web `BaseAgent` wrapper (`always_on_agent/`), `Dockerfile`, and `adk-web.yaml` | Frontend (adk-web) |
 | `frontends/kagent/` | CNCF `kagent` A2A v0.3 bridge (`a2a_bridge.py`), Helm `values.yaml` overlay, and `kagent-agent.yaml` | Frontend (kagent) |
 | `frontends/librechat/` | LibreChat endpoint `ConfigMap` (`librechat-config.yaml`) layered onto shared base | Frontend (librechat) |
-| `docs/images/` | Architecture diagrams (`architecture_blog1_always_on.png`, `architecture_blog1_ax.svg`) and screenshots | Benchmarks & docs |
+| `docs/images/` | Architecture diagrams (`architecture_blog1_always_on.png`, `architecture_blog1_ax.png`) and screenshots | Benchmarks & docs |
 | `../../shared/deploy/lib.sh` | Shared `require_frontend`, `render_template`, `install_kagent_helm`, and `normalize_image_registry` helpers | Shared (../../shared/) |
 | `../../shared/docs/upstream-prerequisites.md` | Canonical checklist for upstream `llm-d`, `substrate`, and `substrate-gke` | Shared (../../shared/) |
 | `../../shared/frontends/kagent/values-base.yaml` | Shared `kagent` `v0.10.7` Helm values with bundled Postgres and stock agents disabled | Shared (../../shared/) |
@@ -97,7 +97,7 @@ export FRONTEND=<adk-web|kagent|librechat>
 1. **Local-to-cluster (dev-to-prod) experience:** Develop and iterate locally on a `kind` cluster using the same AX `Task` and `Gateway` manifests, then promote cleanly to a production GKE cluster.
 2. **Simplified task-to-actor lifecycle and egress management:** Manage each chat session as a declarative `Task` bound to a reusable `Gateway` egress policy rather than raw `kubectl ate` actor commands and per-actor egress ConfigMaps.
 
-![AX path architecture](docs/images/architecture_blog1_ax.svg)
+![AX path architecture](docs/images/architecture_blog1_ax.png)
 
 Pick one controller mode and run the single `make deploy` command:
 
