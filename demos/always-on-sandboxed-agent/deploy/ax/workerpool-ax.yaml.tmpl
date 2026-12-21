@@ -4,6 +4,10 @@
 #
 # Apply with:
 #   envsubst < deploy/ax/workerpool-ax.yaml.tmpl | kubectl apply -f -
+#
+# Single-pool GKE note: if your cluster has no dedicated `pool=${SANDBOX_POOL}`
+# node pool, replace `template.nodeSelector` with `cloud.google.com/gke-nodepool: <pool-name>`
+# (or omit it) and remove the `ate.dev/sandboxClass` toleration before applying.
 apiVersion: v1
 kind: Namespace
 metadata:

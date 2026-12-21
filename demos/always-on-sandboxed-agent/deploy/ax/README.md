@@ -7,7 +7,15 @@ AX mode is harness-agnostic: it works symmetrically with **Hermes** (`hermes-ax`
 
 ## AX Prerequisites & Images
 
-1. **Tools:** `kubectl`, `envsubst` (`gettext`), `docker`, `openssl`, `curl`, `jq`, and `kubectl-ate` `v1.0.1`.
+1. **Tools:** `kubectl`, `envsubst` (`gettext`), `docker`, `openssl`, `curl`, `jq` (optional if running the smoke test with `python3`), and `kubectl-ate` `v1.0.1` (`v1.0.1` `kubectl-ate` and `ateworker-gvisor:v1.0.1` are verified compatible against `v1.0.0` `ate-api-server`/`ate-controller` clusters). Direct `kubectl-ate` install with SHA-256 verification:
+
+   ```bash
+   curl -fsSLO https://github.com/agent-substrate/substrate/releases/download/v1.0.1/kubectl-ate-linux-amd64
+   curl -fsSLO https://github.com/agent-substrate/substrate/releases/download/v1.0.1/kubectl-ate-linux-amd64.sha256
+   sha256sum -c kubectl-ate-linux-amd64.sha256
+   install -m 0755 kubectl-ate-linux-amd64 "$HOME/.local/bin/kubectl-ate"
+   ```
+
 2. **Install AX `v0.4.0`** (CLI + cluster control plane in namespace `ax-system`, requires cluster admin on GKE or a local `kind` cluster):
 
    ```bash
@@ -15,6 +23,22 @@ AX mode is harness-agnostic: it works symmetrically with **Hermes** (`hermes-ax`
    export PATH="$HOME/.ax/bin:$PATH"
    ax version                                      # ax version v0.4.0 (API v1alpha1)
    ax install                                      # ends with: ==> AX is ready in namespace "ax-system".
+   ```
+
+   If `curl | sh` is disallowed, download and verify the release tarball directly (`ax_linux_amd64.tar.gz` or matching OS/arch):
+
+   ```bash
+   curl -fsSLO https://github.com/google/ax/releases/download/v0.4.0/ax_linux_amd64.tar.gz
+   curl -fsSLO https://github.com/google/ax/releases/download/v0.4.0/checksums.txt
+   grep "ax_linux_amd64.tar.gz" checksums.txt | sha256sum -c -
+   mkdir -p "$HOME/.ax/bin" && tar -xzf ax_linux_amd64.tar.gz -C "$HOME/.ax/bin" ax
+   ```
+
+   If `ax` fails on GKE with `tunnel started on port ... but health check failed`, port-forward `svc/ax-server` manually and pass `--server 127.0.0.1:18080`:
+
+   ```bash
+   kubectl -n ax-system port-forward svc/ax-server 18080:8080 >/tmp/ax-pf.log 2>&1 &
+   ax --server 127.0.0.1:18080 get gateways -A
    ```
 
 3. **SPIFFE allowlist on `atenet-router`:** Allow both `ax-server` and `session-router` (`ate-setup --ingress-allowed-spiffe-ids` replaces the whole list, so pass both at once):
@@ -41,7 +65,7 @@ AX mode is harness-agnostic: it works symmetrically with **Hermes** (`hermes-ax`
    . /tmp/ax-images.env && export AX_RUNNER_VOLUME_IMAGE="${AX_RUNNER_VOLUME_REF}"
    ```
 
-5. **Harness image (`ACTOR_IMAGE`):** Because `ax-runner` drops privileges to UID `1000`, every file in the harness image must be world-readable (`chmod -R a+rX`). For Hermes (or symmetrically for OpenCode/custom images):
+5. **Harness image (`ACTOR_IMAGE`):** Because `ax-runner` drops privileges to UID `1000`, every file in the harness image must be world-readable (`chmod -R a+rX`). For Hermes (from [`guides/agent-substrate/hermes/actor`](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/hermes/actor)):
 
    ```bash
    [ -d "${LLMD_SRC}" ] || git clone https://github.com/llm-d/llm-d.git "${LLMD_SRC}"
@@ -52,11 +76,13 @@ AX mode is harness-agnostic: it works symmetrically with **Hermes** (`hermes-ax`
    export ACTOR_IMAGE="$(docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "${IMAGE_REGISTRY}/hermes:ax-hermes" | grep -m1 "^${IMAGE_REGISTRY}/hermes@")"
    ```
 
+   For OpenCode (`opencode-ax`), `llm-d/llm-d` `main` does not yet include an OpenCode actor directory: build from [`llm-d/llm-d#3162`](https://github.com/llm-d/llm-d/pull/3162) (`guides/agent-substrate/actors/opencode`, which provides `Dockerfile`, `adapter.py`, and `opencode.json.tmpl`) or use a plain `opencode` image (`ax_controller.py` falls back to `opencode serve` when `/opt/opencode/adapter.py` is absent).
+
 ## Create AX WorkerPool, ActorTemplate, and Gateway
 
 Run these commands from `demos/always-on-sandboxed-agent` (set `HARNESS_WORKLOAD=hermes ACTOR_TEMPLATE=hermes-ax` for Hermes, or `HARNESS_WORKLOAD=opencode ACTOR_TEMPLATE=opencode-ax` for OpenCode):
 
-1. **WorkerPool** ([`workerpool-ax.yaml.tmpl`](workerpool-ax.yaml.tmpl), sized `2.5` CPU / `3 GiB` for a `2` CPU / `2 GiB` AX actor):
+1. **WorkerPool** ([`workerpool-ax.yaml.tmpl`](workerpool-ax.yaml.tmpl), sized `2.5` CPU / `3 GiB` for a `2` CPU / `2 GiB` AX actor). On single-pool GKE clusters without dedicated `pool=${SANDBOX_POOL}` nodes, replace `nodeSelector` (`cloud.google.com/gke-nodepool: <pool-name>`) and remove the `ate.dev/sandboxClass` toleration before applying:
 
    ```bash
    export HARNESS_WORKLOAD="${HARNESS_WORKLOAD:-hermes}"
@@ -84,8 +110,10 @@ Run these commands from `demos/always-on-sandboxed-agent` (set `HARNESS_WORKLOAD
 
    ```bash
    make deploy FRONTEND="${FRONTEND}" CONTROLLER=ax
-   make port-forward FRONTEND="${FRONTEND}"        # opens on http://localhost:8080
+   make port-forward FRONTEND="${FRONTEND}"        # opens on http://localhost:8080 (override with LOCAL_PORT=8081)
    ```
+
+   *(If local port `8080` is occupied, set `LOCAL_PORT=8081` on `make port-forward`, and also on `make deploy` when `FRONTEND=librechat` so `DOMAIN_CLIENT` and `DOMAIN_SERVER` match.)*
 
 ## Smoke Test: Two Turns Across an Idle Suspend
 

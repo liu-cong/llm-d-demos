@@ -130,6 +130,8 @@ All three frontends forward to local port **`8080`** through one command:
 make -C demos/always-on-sandboxed-agent port-forward FRONTEND="${FRONTEND}"
 ```
 
+*(If local port `8080` is busy, pass `LOCAL_PORT=8081`, and pass `LOCAL_PORT=8081` to `make deploy` when `FRONTEND=librechat`.)*
+
 Open **`http://localhost:8080`** (for `adk-web`, open `http://localhost:8080/dev-ui/`; for `librechat`, register an account on first visit and select **Always-On Agent** -> `hermes-ax` or `hermes` from the model selector).
 
 ### Observability (Grafana Dashboard)
