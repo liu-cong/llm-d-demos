@@ -4,6 +4,8 @@ FROM python:3.13-slim
 ARG TARGETARCH=amd64
 ARG KUBECTL_VERSION=v1.32.2
 ARG SUBSTRATE_VERSION=v1.0.0
+# AX release whose `ax` CLI is baked in for CONTROLLER=ax.
+ARG AX_VERSION=v0.4.0
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -30,12 +32,32 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/kubectl-ate; \
     rm -f /tmp/kubectl-ate.sha256
 
+# Install the `ax` CLI from the AX release tarball and verify it against checksums.txt.
+RUN set -eux; \
+    ASSET="ax_linux_${TARGETARCH}.tar.gz"; \
+    BASE_URL="https://github.com/google/ax/releases/download/${AX_VERSION}"; \
+    mkdir /tmp/ax-release; \
+    cd /tmp/ax-release; \
+    curl -fsSL -o "${ASSET}" "${BASE_URL}/${ASSET}"; \
+    curl -fsSL -o checksums.txt "${BASE_URL}/checksums.txt"; \
+    awk -v asset="${ASSET}" '$2 == asset' checksums.txt > ax.sha256; \
+    if [ "$(wc -l < ax.sha256)" -ne 1 ]; then \
+      echo "checksums.txt of AX ${AX_VERSION} has no single entry for ${ASSET}" >&2; \
+      exit 1; \
+    fi; \
+    sha256sum -c ax.sha256; \
+    tar -xzf "${ASSET}" ax; \
+    install -m 0755 ax /usr/local/bin/ax; \
+    cd /; \
+    rm -rf /tmp/ax-release; \
+    ax version
+
 WORKDIR /app
 
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY server.py test_server.py /app/
+COPY server.py substrate_controller.py ax_controller.py test_server.py /app/
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin router \
     && chown -R 10001:10001 /app

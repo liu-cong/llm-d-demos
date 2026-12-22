@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Idempotent Kubernetes deployment script for Always-On Sandboxed Agent.
-# Always deploys the shared headless `session-router` (`deploy/session-router.yaml`)
+# Deploys the selected session-router controller (`CONTROLLER=substrate|ax`)
 # plus the single selected frontend (`FRONTEND` env var or `--frontend`, no default):
 #   - `adk-web`: Google ADK Web (`frontends/adk-web/adk-web.yaml`)
 #   - `kagent`: CNCF kagent A2A BYO bridge (`frontends/kagent/`)
@@ -17,15 +17,19 @@ source "${REPO_ROOT}/shared/deploy/lib.sh"
 
 usage() {
   cat <<'EOF'
-Usage: deploy/deploy.sh --frontend <adk-web|kagent|librechat> [--dry-run] [--teardown]
+Usage: deploy/deploy.sh --frontend <adk-web|kagent|librechat> [--controller <substrate|ax>] [--dry-run | --teardown | --port-forward]
 
-Deploys shared session-router plus the selected frontend (no default frontend).
+Deploys session-router (substrate or ax) plus the selected frontend (no default frontend).
 
 Options:
-  --frontend <name>   Required frontend: adk-web | kagent | librechat
-  --dry-run           Render manifests to stdout without touching the cluster
-  --teardown          Delete deployed frontend and session-router resources
-  -h, --help          Show this help text
+  --frontend <name>     Required frontend: adk-web | kagent | librechat
+  --controller <name>   Session router controller: substrate (default) | ax
+  --dry-run             Render manifests to stdout without touching the cluster
+  --teardown            Delete deployed frontend and session-router resources
+  --port-forward        Forward the selected frontend service to LOCAL_PORT (default: 8080)
+  -h, --help            Show this help text
+
+Set SKIP_ROUTER=true to deploy or remove only the frontend and leave session-router untouched.
 EOF
 }
 
@@ -34,11 +38,13 @@ ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 KAGENT_VERSION="${KAGENT_VERSION:-0.10.7}"
 FRONTEND="${FRONTEND:-}"
+CONTROLLER="${CONTROLLER:-substrate}"
+SKIP_ROUTER="${SKIP_ROUTER:-false}"
+LOCAL_PORT="${LOCAL_PORT:-8080}"
 
-# Default upstream atespace and template (templates installed in agent-hermes-interactive: hermes, opencode).
-# Override INTERACTIVE_ATESPACE / ACTOR_TEMPLATE for another harness or custom template.
+# Default upstream atespace and template (override INTERACTIVE_ATESPACE / ACTOR_TEMPLATE for another harness).
 INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
-ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-hermes}"
+USER_ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 APP_PART_OF="always-on-sandboxed-agent"
@@ -47,11 +53,15 @@ LIBRECHAT_CONFIG_MAP="librechat-config"
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/danny-avila/librechat:latest}"
 MONGODB_IMAGE="${MONGODB_IMAGE:-mongo:7}"
-LIBRECHAT_DOMAIN_CLIENT="${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:3080}"
-LIBRECHAT_DOMAIN_SERVER="${LIBRECHAT_DOMAIN_SERVER:-http://localhost:3080}"
+LIBRECHAT_DOMAIN_CLIENT="${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:${LOCAL_PORT}}"
+LIBRECHAT_DOMAIN_SERVER="${LIBRECHAT_DOMAIN_SERVER:-http://localhost:${LOCAL_PORT}}"
 
 GATEWAY_ATE_API_ENDPOINT="${GATEWAY_ATE_API_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
+AX_SERVER_URL="${AX_SERVER_URL:-ax-server.ax-system.svc.cluster.local:8080}"
+AX_GATEWAY_NAME="${AX_GATEWAY_NAME:-llmd-egress}"
+AX_APPLY_CMD="${AX_APPLY_CMD:-apply}"
+HERMES_TOOLSETS="${HERMES_TOOLSETS:-terminal,file}"
 
 MODE="apply"
 while [[ $# -gt 0 ]]; do
@@ -64,6 +74,10 @@ while [[ $# -gt 0 ]]; do
       MODE="teardown"
       shift
       ;;
+    --port-forward)
+      MODE="port-forward"
+      shift
+      ;;
     --frontend)
       if [[ $# -lt 2 ]]; then
         echo "ERROR: --frontend requires a value (adk-web|kagent|librechat)" >&2
@@ -71,6 +85,15 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       FRONTEND="$2"
+      shift 2
+      ;;
+    --controller)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --controller requires a value (substrate|ax)" >&2
+        usage >&2
+        exit 1
+      fi
+      CONTROLLER="$2"
       shift 2
       ;;
     -h|--help)
@@ -86,6 +109,58 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_frontend "${FRONTEND}" usage
+
+CONTROLLER="$(trim_ws "${CONTROLLER}")"
+ROUTER_MANIFEST="${SCRIPT_DIR}/session-router.yaml"
+case "${CONTROLLER}" in
+  substrate)
+    ACTOR_TEMPLATE="${USER_ACTOR_TEMPLATE:-hermes}"
+    ACTOR_TEMPLATES="${ACTOR_TEMPLATES:-}"
+    EGRESS_POLICY_PATH="${EGRESS_POLICY_PATH:-/etc/session-router/egress-policy.yaml}"
+    ACTOR_PORT="${ACTOR_PORT:-80}"
+    ROUTER_CONNECT_URL="${ROUTER_CONNECT_URL:-}"
+    WAKE_RETRY_ATTEMPTS="${WAKE_RETRY_ATTEMPTS:-3}"
+    WAKE_RETRY_DELAY_SECONDS="${WAKE_RETRY_DELAY_SECONDS:-2}"
+    ;;
+  ax)
+    ACTOR_TEMPLATE="${USER_ACTOR_TEMPLATE:-hermes-ax}"
+    ACTOR_TEMPLATES="${ACTOR_TEMPLATES:-hermes-ax,opencode-ax}"
+    EGRESS_POLICY_PATH=""
+    ACTOR_PORT="${ACTOR_PORT:-8080}"
+    ROUTER_CONNECT_URL="${ROUTER_CONNECT_URL:-https://atenet-router.ate-system.svc:8444}"
+    WAKE_RETRY_ATTEMPTS="${WAKE_RETRY_ATTEMPTS:-16}"
+    WAKE_RETRY_DELAY_SECONDS="${WAKE_RETRY_DELAY_SECONDS:-2}"
+    ;;
+  *)
+    echo "ERROR: unsupported CONTROLLER '${CONTROLLER}' (supported: substrate, ax)" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
+if ! [[ "${LOCAL_PORT}" =~ ^[0-9]+$ ]] || (( LOCAL_PORT < 1 || LOCAL_PORT > 65535 )); then
+  echo "ERROR: LOCAL_PORT must be an integer in 1..65535, got '${LOCAL_PORT}'" >&2
+  exit 1
+fi
+
+if [[ "${MODE}" == "port-forward" ]]; then
+  require_cmd kubectl
+  case "${FRONTEND}" in
+    adk-web)
+      echo "==> Forwarding svc/adk-web (${ADK_NAMESPACE}) -> http://localhost:${LOCAL_PORT}/dev-ui/"
+      exec kubectl -n "${ADK_NAMESPACE}" port-forward svc/adk-web "${LOCAL_PORT}:8000"
+      ;;
+    kagent)
+      echo "==> Forwarding svc/kagent-ui (${KAGENT_NAMESPACE}) -> http://localhost:${LOCAL_PORT}"
+      exec kubectl -n "${KAGENT_NAMESPACE}" port-forward svc/kagent-ui "${LOCAL_PORT}:8080"
+      ;;
+    librechat)
+      echo "==> Forwarding svc/librechat (${NAMESPACE}) -> http://localhost:${LOCAL_PORT}"
+      exec kubectl -n "${NAMESPACE}" port-forward svc/librechat "${LOCAL_PORT}:3080"
+      ;;
+  esac
+fi
+
 normalize_image_registry
 
 SESSION_ROUTER_IMAGE="${SESSION_ROUTER_IMAGE:-${IMAGE_REGISTRY}/session-router:${IMAGE_TAG}}"
@@ -95,9 +170,12 @@ export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE APP_PART_OF LIBRECHAT_CONFIG_MAP
 export SESSION_ROUTER_IMAGE LIBRECHAT_IMAGE MONGODB_IMAGE ADK_WEB_IMAGE
 export LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 export GATEWAY_ATE_API_ENDPOINT ATENET_ADDR
-export INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
+export CONTROLLER AX_SERVER_URL AX_GATEWAY_NAME AX_APPLY_CMD
+export ACTOR_PORT ROUTER_CONNECT_URL EGRESS_POLICY_PATH HERMES_TOOLSETS
+export WAKE_RETRY_ATTEMPTS WAKE_RETRY_DELAY_SECONDS
+export INTERACTIVE_ATESPACE ACTOR_TEMPLATE ACTOR_TEMPLATES MODEL_NAME GUIDE_NAME
 
-VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${SESSION_ROUTER_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${ADK_WEB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER} ${GATEWAY_ATE_API_ENDPOINT} ${ATENET_ADDR} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${GUIDE_NAME}'
+VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${SESSION_ROUTER_IMAGE} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${ADK_WEB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER} ${GATEWAY_ATE_API_ENDPOINT} ${ATENET_ADDR} ${CONTROLLER} ${AX_SERVER_URL} ${AX_GATEWAY_NAME} ${AX_APPLY_CMD} ${ACTOR_PORT} ${ROUTER_CONNECT_URL} ${EGRESS_POLICY_PATH} ${HERMES_TOOLSETS} ${WAKE_RETRY_ATTEMPTS} ${WAKE_RETRY_DELAY_SECONDS} ${INTERACTIVE_ATESPACE} ${ACTOR_TEMPLATE} ${ACTOR_TEMPLATES} ${MODEL_NAME} ${GUIDE_NAME}'
 
 render_kagent_bridge_configmap() {
   require_cmd python3
@@ -125,8 +203,10 @@ PY
 }
 
 if [[ "${MODE}" == "dry-run" ]]; then
-  render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}"
-  echo "---"
+  if [[ "${SKIP_ROUTER}" != "true" ]]; then
+    render_template "${ROUTER_MANIFEST}" "${VARS}"
+    echo "---"
+  fi
   case "${FRONTEND}" in
     adk-web)
       render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}"
@@ -169,8 +249,10 @@ if [[ "${MODE}" == "teardown" ]]; then
       render_template "${DEMO_DIR}/frontends/librechat/librechat-config.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
       ;;
   esac
-  echo "==> Removing shared session-router from namespace ${NAMESPACE}..."
-  render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+  if [[ "${SKIP_ROUTER}" != "true" ]]; then
+    echo "==> Removing session-router (controller=${CONTROLLER}) from namespace ${NAMESPACE}..."
+    render_template "${ROUTER_MANIFEST}" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
+  fi
   exit 0
 fi
 
@@ -183,9 +265,13 @@ if [[ "${FRONTEND}" == "kagent" ]]; then
   require_cmd helm
 fi
 
-echo "==> Applying shared session-router to namespace ${NAMESPACE} (atespace=${INTERACTIVE_ATESPACE})..."
-render_template "${SCRIPT_DIR}/session-router.yaml" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
-kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
+if [[ "${SKIP_ROUTER}" == "true" ]]; then
+  echo "==> SKIP_ROUTER=true: leaving session-router in ${NAMESPACE} unchanged."
+else
+  echo "==> Applying session-router (controller=${CONTROLLER}, atespace=${INTERACTIVE_ATESPACE}) to namespace ${NAMESPACE}..."
+  render_template "${ROUTER_MANIFEST}" "${VARS}" | kubectl -n "${NAMESPACE}" apply -f -
+  kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
+fi
 
 case "${FRONTEND}" in
   adk-web)
@@ -193,9 +279,6 @@ case "${FRONTEND}" in
     echo "==> Applying Google ADK Web frontend to namespace ${ADK_NAMESPACE} (session-router in ${NAMESPACE})..."
     render_template "${DEMO_DIR}/frontends/adk-web/adk-web.yaml" "${VARS}" | kubectl -n "${ADK_NAMESPACE}" apply -f -
     kubectl -n "${ADK_NAMESPACE}" rollout status deployment/adk-web --timeout=300s
-    echo "==> ADK Web ready. Expose locally with:"
-    echo "    kubectl -n ${ADK_NAMESPACE} port-forward svc/adk-web 8083:8000"
-    echo "    Open http://localhost:8083/dev-ui/"
     ;;
   kagent)
     TMP_VALUES_BASE="$(mktemp -t kagent-values-base-XXXXXX.yaml)"
@@ -212,9 +295,6 @@ case "${FRONTEND}" in
     render_kagent_bridge_configmap | kubectl apply -f -
     render_template "${DEMO_DIR}/frontends/kagent/kagent-agent.yaml" "${VARS}" | kubectl apply -f -
     kubectl -n "${KAGENT_NAMESPACE}" rollout status deployment/always-on-agent --timeout=180s
-    echo "==> kagent ready. Expose locally with:"
-    echo "    kubectl -n ${KAGENT_NAMESPACE} port-forward svc/kagent-ui 8082:8080"
-    echo "    Open http://localhost:8082"
     ;;
   librechat)
     echo "==> Applying LibreChat + MongoDB frontend to namespace ${NAMESPACE}..."
@@ -224,9 +304,13 @@ case "${FRONTEND}" in
     echo "==> Waiting for LibreChat + MongoDB rollouts in ${NAMESPACE}..."
     kubectl -n "${NAMESPACE}" rollout status deployment/mongodb --timeout=180s
     kubectl -n "${NAMESPACE}" rollout status deployment/librechat --timeout=180s
-
-    echo "==> Deployment complete. Expose LibreChat locally with:"
-    echo "    kubectl -n ${NAMESPACE} port-forward svc/librechat 3080:3080"
-    echo "    Open http://localhost:3080"
     ;;
 esac
+
+echo "==> Deployment complete (${FRONTEND}, controller=${CONTROLLER}). Open locally on port ${LOCAL_PORT}:"
+echo "    make -C demos/always-on-sandboxed-agent port-forward FRONTEND=${FRONTEND}"
+if [[ "${FRONTEND}" == "adk-web" ]]; then
+  echo "    Open http://localhost:${LOCAL_PORT}/dev-ui/"
+else
+  echo "    Open http://localhost:${LOCAL_PORT}"
+fi

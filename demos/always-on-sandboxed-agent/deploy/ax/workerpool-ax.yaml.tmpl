@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# Parameterized Agent Substrate WorkerPool for AX actors (hermes-ax, opencode-ax, etc.).
+# Workers allocate 2.5 CPU and 3Gi (upstream: 1 CPU, 1536Mi) so a 2 CPU / 2Gi AX actor fits.
+#
+# Apply with:
+#   envsubst < deploy/ax/workerpool-ax.yaml.tmpl | kubectl apply -f -
+#
+# Single-pool GKE note: if your cluster has no dedicated `pool=${SANDBOX_POOL}`
+# node pool, replace `template.nodeSelector` with `cloud.google.com/gke-nodepool: <pool-name>`
+# (or omit it) and remove the `ate.dev/sandboxClass` toleration before applying.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${INTERACTIVE_ATESPACE}
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: ${HARNESS_WORKLOAD}-workerpool
+  namespace: ${INTERACTIVE_ATESPACE}
+  labels:
+    workload: ${HARNESS_WORKLOAD}
+    llm-d.ai/guide: agent-substrate
+spec:
+  replicas: ${WORKER_REPLICAS}
+  # No configRef: the pool follows the cluster's default gVisor SandboxConfig.
+  sandboxClasses:
+    - name: gvisor
+  workerImage: ${SUBSTRATE_WORKER_IMAGE}
+  template:
+    nodeSelector:
+      pool: ${SANDBOX_POOL}
+    tolerations:
+      - key: ate.dev/sandboxClass
+        operator: Equal
+        value: ${SANDBOX_POOL}
+        effect: NoSchedule
+    resources:
+      limits:
+        cpu: "2500m"
+        memory: 3Gi
+      requests:
+        cpu: "1"
+        memory: 3Gi
