@@ -13,8 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd -u 10001 -g 10001 -m -s /sbin/nologin nonroot
 
 RUN pip install --no-cache-dir \
-    "google-adk[mcp]" \
-    litellm
+    "google-adk[mcp]==2.17.1" \
+    "litellm==1.106.2"
 
 WORKDIR /app
 COPY topo2_agent /app/agents/topo2_agent

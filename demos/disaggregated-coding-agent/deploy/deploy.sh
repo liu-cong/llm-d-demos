@@ -38,7 +38,8 @@ KUBE_CONTEXT="${KUBE_CONTEXT:-}"
 NAMESPACE="${NAMESPACE:-topo2-agent}"
 ADK_NAMESPACE="${ADK_NAMESPACE:-${NAMESPACE}}"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
-KAGENT_VERSION="${KAGENT_VERSION:-0.10.7}"
+KAGENT_VERSION="${KAGENT_VERSION:-1.1.0}"
+KAGENT_HARNESS_NAME="${KAGENT_HARNESS_NAME:-kagent-default}"
 ENV_ID="${ENV_ID:-topo2-sandbox}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 FRONTEND="${FRONTEND:-}"
@@ -52,8 +53,8 @@ ADK_WEB_IMAGE="${ADK_WEB_IMAGE:-${IMAGE_REGISTRY}/topo2-adk-web:${IMAGE_TAG}}"
 
 APP_PART_OF="${APP_PART_OF:-disaggregated-coding-agent}"
 LIBRECHAT_CONFIG_MAP="${LIBRECHAT_CONFIG_MAP:-librechat-topo2-config}"
-LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/danny-avila/librechat:latest}"
-MONGODB_IMAGE="${MONGODB_IMAGE:-mongo:7}"
+LIBRECHAT_IMAGE="${LIBRECHAT_IMAGE:-ghcr.io/librechat-ai/librechat:v0.8.9}"
+MONGODB_IMAGE="${MONGODB_IMAGE:-mongo:8.0.40}"
 LIBRECHAT_DOMAIN_CLIENT="${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:3080}"
 LIBRECHAT_DOMAIN_SERVER="${LIBRECHAT_DOMAIN_SERVER:-http://localhost:3080}"
 
@@ -96,11 +97,11 @@ done
 
 require_frontend "${FRONTEND}" usage
 
-export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE ENV_ID MODEL_NAME
+export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE KAGENT_HARNESS_NAME ENV_ID MODEL_NAME
 export EPP_URL ATE_ENV_URL ADK_WEB_IMAGE
 export APP_PART_OF LIBRECHAT_CONFIG_MAP LIBRECHAT_IMAGE MONGODB_IMAGE LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 
-VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${ENV_ID} ${MODEL_NAME} ${EPP_URL} ${ATE_ENV_URL} ${ADK_WEB_IMAGE} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
+VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${KAGENT_HARNESS_NAME} ${ENV_ID} ${MODEL_NAME} ${EPP_URL} ${ATE_ENV_URL} ${ADK_WEB_IMAGE} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
 
 BASE_MANIFESTS=(
   "${SCRIPT_DIR}/00-namespace.yaml"
@@ -197,6 +198,21 @@ case "${FRONTEND}" in
   kagent)
     render_template "${SHARED_KAGENT_VALUES}" "${VARS}" > "${TMP_DIR}/kagent-values-base.yaml"
     render_template "${DEMO_DIR}/frontends/kagent/values.yaml" "${VARS}" > "${TMP_DIR}/kagent-values.yaml"
+    # kagent v1.1.0 serves api.kagent.dev/v1alpha3 CRDs; ensure they are present
+    # even on clusters that still carry legacy kagent.dev/v1alpha2 CRDs.
+    if ! "${KCTL[@]}" get crd agents.api.kagent.dev >/dev/null 2>&1; then
+      require_cmd helm
+      HELM_CTX_ARGS=()
+      if [[ -n "${KUBE_CONTEXT}" ]]; then
+        HELM_CTX_ARGS=(--kube-context "${KUBE_CONTEXT}")
+      fi
+      echo "==> Installing kagent-crds ${KAGENT_VERSION} (api.kagent.dev/v1alpha3) into ${KAGENT_NAMESPACE}..."
+      helm "${HELM_CTX_ARGS[@]}" upgrade --install kagent-crds \
+        oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds \
+        --version "${KAGENT_VERSION}" \
+        --namespace "${KAGENT_NAMESPACE}" \
+        --create-namespace
+    fi
     install_kagent_helm \
       --namespace "${KAGENT_NAMESPACE}" \
       --version "${KAGENT_VERSION}" \

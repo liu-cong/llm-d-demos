@@ -11,9 +11,9 @@ A purely declarative **Topology 2 (disaggregated split-plane)** coding agent dem
   - **Native `ate-env` Streamable HTTP MCP (`POST /v1alpha/envs/{id}/mcp`):** `ate-env-api` (default service `http://ate-env-api.ate-env.svc.cluster.local:7777`) exposes `shell`, `read_file`, and `write_file` directly over Streamable HTTP MCP backed by isolated Agent Substrate gVisor actors (`ate-env-guest`).
   - **Stage 1 - Local CLI harness (`local-harness/`):** Unmodified local Codex CLI (`codex-config.toml`) or OpenCode (`opencode.json`) connects via `kubectl port-forward` directly to `agent-substrate-epp` (`http://127.0.0.1:18080/v1`) and `ate-env-api` (`http://127.0.0.1:18081/v1alpha/envs/topo2-sandbox/mcp`), sharing `TOPO2_API_KEY`.
   - **Stage 2 - Cloud multi-user frontends (`deploy/`, `frontends/`):** Select one explicitly via `--frontend <adk-web|kagent|librechat>` (no default):
-    - **Google ADK Web (Apache-2.0):** Native ADK `LlmAgent` (`frontends/adk-web/topo2_agent/agent.py`) calling `llm-d` EPP via `LiteLlm` and attaching `MCPToolset` (`StreamableHTTPConnectionParams`) directly to `${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp`.
-    - **kagent (CNCF Sandbox, Apache-2.0):** Shared Helm base (`../../shared/frontends/kagent/values-base.yaml`) + `frontends/kagent/values.yaml` provider overlay, plus declarative `ModelConfig`, `RemoteMCPServer`, and `Agent` CR (`frontends/kagent/kagent-topo2-agent.yaml`).
-    - **LibreChat (MIT):** Shared MongoDB + LibreChat base (`../../shared/frontends/librechat/base.yaml`) + `frontends/librechat/librechat-config.yaml` (`ConfigMap`) pointing custom OpenAI inference to `${EPP_URL}/v1` (`X-Session-Id: {{LIBRECHAT_BODY_CONVERSATIONID}}`) and native `mcpServers` (`type: streamable-http` -> `${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp`).
+    - **Google ADK Web (Apache-2.0, `google-adk[mcp]==2.17.1` + `litellm==1.106.2`):** Native ADK `LlmAgent` (`frontends/adk-web/topo2_agent/agent.py`) calling `llm-d` EPP via `LiteLlm` and attaching `MCPToolset` (`StreamableHTTPConnectionParams`) directly to `${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp`.
+    - **kagent (CNCF Sandbox, Apache-2.0, `v1.1.0` Helm chart + `api.kagent.dev/v1alpha3` CRDs):** Shared Helm base (`../../shared/frontends/kagent/values-base.yaml`) + `frontends/kagent/values.yaml` (`chatCompletions` provider + `kagent-default` Harness overlay), plus declarative `ModelConfig`, `RemoteMCPServer`, and `Agent` CR (`frontends/kagent/kagent-topo2-agent.yaml`).
+    - **LibreChat (MIT, `ghcr.io/librechat-ai/librechat:v0.8.9` + `mongo:8.0.40`):** Shared MongoDB + LibreChat base (`../../shared/frontends/librechat/base.yaml`) + `frontends/librechat/librechat-config.yaml` (`ConfigMap`, schema `version: 1.3.19`) pointing custom OpenAI inference to `${EPP_URL}/v1` (`X-Session-Id: {{LIBRECHAT_BODY_CONVERSATIONID}}`) and native `mcpServers` (`type: streamable-http` -> `${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp`).
 - **Upstream guides & repos:**
   - [Shared Upstream Prerequisites](../../shared/docs/upstream-prerequisites.md)
   - [Agent Substrate (`llm-d`)](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router), [manifests](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/manifests))
@@ -28,13 +28,13 @@ A purely declarative **Topology 2 (disaggregated split-plane)** coding agent dem
 | `Makefile`, `demo.yaml`, `OWNERS`, `README.md` | Demo catalog metadata, offline verification targets, and deployment guide | Demo metadata |
 | `deploy/00-namespace.yaml` | Creates `${NAMESPACE}` with `ate.dev/api-access: "true"` (uses upstream `ate-env` WorkerPool) | Part 1 base |
 | `deploy/deploy.sh` | Declarative deploy, dry-run, and teardown script requiring explicit `--frontend` | Part 1 base |
-| `frontends/adk-web/` | `Dockerfile`, `topo2_agent/agent.py`, and `adk-web.yaml` for `google/adk-web` | Frontend (adk-web) |
-| `frontends/kagent/` | Minimal `values.yaml` provider overlay and declarative `ModelConfig`/`RemoteMCPServer`/`Agent` CRs | Frontend (kagent) |
-| `frontends/librechat/librechat-config.yaml` | `ConfigMap` (`librechat.yaml`) layered onto shared MongoDB + LibreChat manifests | Frontend (librechat) |
+| `frontends/adk-web/` | `Dockerfile` (`google-adk[mcp]==2.17.1`, `litellm==1.106.2`), `topo2_agent/agent.py`, and `adk-web.yaml` for `google/adk-web` | Frontend (adk-web) |
+| `frontends/kagent/` | `kagent v1.1.0` `values.yaml` overlay (`chatCompletions`, `kagent-default` Harness) and `api.kagent.dev/v1alpha3` `ModelConfig`/`RemoteMCPServer`/`Agent` CRs | Frontend (kagent) |
+| `frontends/librechat/librechat-config.yaml` | `ConfigMap` (`librechat.yaml`, schema `1.3.19`) layered onto shared MongoDB (`mongo:8.0.40`) + LibreChat (`ghcr.io/librechat-ai/librechat:v0.8.9`) manifests | Frontend (librechat) |
 | `local-harness/` | Symmetric `codex-config.toml` and `opencode.json` (`TOPO2_API_KEY`) + quickstart | Local harness |
 | `docs/images/` | Live E2E frontend screenshots (`adk-web`, `kagent`, `librechat`) | Benchmarks & docs |
 | `../../shared/deploy/lib.sh` | Shared `require_frontend`, `normalize_image_registry`, `render_template`, and kagent Helm helpers | Shared (`../../shared/`) |
-| `../../shared/frontends/kagent/values-base.yaml` | Shared kagent `v0.10.7` Helm values (RBAC, Postgres, stock cluster agents disabled) | Shared (`../../shared/`) |
+| `../../shared/frontends/kagent/values-base.yaml` | Shared kagent base Helm values (RBAC, controller/UI resources, `kagent-tools` disabled; extended by `frontends/kagent/values.yaml` for `v1.1.0`) | Shared (`../../shared/`) |
 | `../../shared/frontends/librechat/base.yaml` | Shared MongoDB PVC/Deployment/Service and LibreChat Deployment/Service manifests | Shared (`../../shared/`) |
 | `../../shared/docs/upstream-prerequisites.md` | Canonical upstream `llm-d`, `substrate`, `substrate-gke`, and `ate-env` setup guide | Shared (`../../shared/`) |
 
@@ -69,7 +69,7 @@ A purely declarative **Topology 2 (disaggregated split-plane)** coding agent dem
    # Optional when deploying FRONTEND=kagent on a cluster with an existing kagent release:
    # export KAGENT_NAMESPACE="kagent-topo2"
    ```
-   `KAGENT_NAMESPACE` defaults to `kagent`; override it when an existing `kagent` Helm release is already installed on the cluster (see [`../../shared/docs/upstream-prerequisites.md`](../../shared/docs/upstream-prerequisites.md)).
+   `KAGENT_NAMESPACE` defaults to `kagent`; override it when an existing `kagent` Helm release is already installed on the cluster (see [`../../shared/docs/upstream-prerequisites.md`](../../shared/docs/upstream-prerequisites.md)). When deploying `kagent v1.1.0`, ensure PostgreSQL connection-string Secrets (`kagent-postgres-owner` and `kagent-postgres-readwrite`) and a Substrate `WorkerPool` named `kagent-default` exist in `${KAGENT_NAMESPACE}` (provisioned by `kagent install` or operator-managed resources; override `KAGENT_HARNESS_NAME` if reusing an existing `Harness`).
 4. If deploying LibreChat (`FRONTEND=librechat`), create `librechat-secrets` in `${NAMESPACE}`:
    ```bash
    kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
