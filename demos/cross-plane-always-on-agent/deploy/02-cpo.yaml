@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
-# Cross-Plane Always-On Agent POC: Shared `xplane` CPO (Topology 1)
+# Cross-Plane Always-On Agent POC: Single-Container `xplane` CPO (Phase 2 Topology 1)
 #
-# Coordinates:
-#   - Plane A: Mid-LLM actor suspend + prewarm + idempotent replay store keyed
-#     by `X-Agent-Call-Id` via `ateapi-http` sidecar (`ateapi-http-bridge` on
-#     `:8089` -> `ATE_GRPC_ENDPOINT`) against Agent Substrate
-#     (`--in-actor-replay=true --prewarm-mode=open-loop-timer`).
-#     Works out of the box with upstream `guides/agent-substrate/router`
-#     (`UPSTREAM_LLMD_URL=http://agent-substrate-epp.<llmd-namespace>.svc.cluster.local:80`,
-#     defaulting to `llm-d-agent-substrate`).
-#   - Plane B: Mid-tool KV cache offload + prewarm via `SessionControlAPI`
-#     (`/v1alpha/sessions/{id}/{archive,prefetch}` on `SESSION_CONTROL_URL`,
-#     default `http://router-predictor-proxy:8086`).
-#   - Admin & observability APIs (`:9090`) for Prometheus/Grafana and benchmark/admin tools:
+# Coordinates mid-LLM sandbox suspension, streaming SSE Frame-1 prewarm, and
+# idempotent response replay keyed by `X-Agent-Call-Id` directly in front of
+# upstream `guides/agent-substrate/router` (`agent-substrate-epp:80`):
+#   - Direct gRPC Agent Substrate control plane (`--actor-backend=ateapi-grpc`,
+#     `--ate-endpoint=${ATE_GRPC_ENDPOINT}`, `--ate-token-file=/var/run/ate/token`,
+#     `--ate-ca-file=/var/run/ate/ca.crt`), eliminating the `ateapi-http-bridge` sidecar.
+#   - Streaming SSE Frame-1 wake (`--prewarm-mode=frame1`) with automatic demand-wake
+#     fallback for non-streaming callers (`stream: false`).
+#   - Predictor-free unconditional mid-LLM suspension (`--unconditional-suspend`,
+#     `--in-actor-replay=true`) with split suspend/resume circuit breakers that exempt
+#     transient `ResourceExhausted` pool-full errors on `ResumeActor`.
+#   - Optional KV offload proxy (`--with-router-predictor` in `deploy.sh`) can be
+#     layered in when testing explicit `SessionControlAPI` archive/prefetch hints.
+#   - Admin & observability APIs (`:9090`) for Prometheus/Grafana and benchmark tools:
 #     `GET/POST /v1alpha/config`, `GET /v1alpha/metrics`, `GET /v1alpha/events`.
-#
-# Runs shared `xplane` CPO in Topology 1 in-actor replay mode.
 #
 # Expects:
 #   - ServiceAccount `cpo` granted `editor` on `${INTERACTIVE_ATESPACE}` in
@@ -56,38 +56,6 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
       containers:
-        - name: ateapi-http-bridge
-          image: ${ATEAPI_HTTP_BRIDGE_IMAGE}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-          args:
-            - --addr=:8089
-            - --endpoint=${ATE_GRPC_ENDPOINT}
-            - --token-file=/var/run/ate/token
-            - --timeout=30s
-          ports:
-            - name: bridge
-              containerPort: 8089
-              protocol: TCP
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: bridge
-            initialDelaySeconds: 2
-            periodSeconds: 5
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
-          volumeMounts:
-            - name: ate-api
-              mountPath: /var/run/ate
-              readOnly: true
         - name: xplane
           image: ${XPLANE_IMAGE}
           securityContext:
@@ -98,21 +66,21 @@ spec:
             - --addr=:8085
             - --admin-addr=:9090
             - --infer-mode=direct-sync
-            - --infer-url=http://router-predictor-proxy:8086
-            - --router-plugin-url=http://router-predictor-proxy:8086
+            - --infer-url=${CPO_INFER_URL}
             - --actor-backend=${CPO_ACTOR_BACKEND}
-            - --ate-endpoint=${ATE_API_ENDPOINT}
+            - --ate-endpoint=${ATE_GRPC_ENDPOINT}
             - --ate-token-file=/var/run/ate/token
+            - --ate-ca-file=/var/run/ate/ca.crt
             - --kv-backend=session-control
             - --session-control-url=${SESSION_CONTROL_URL}
             - --atespace=${INTERACTIVE_ATESPACE}
             - --atespaces=${INTERACTIVE_ATESPACE}
             - --wake-url-template=${WAKE_URL_TEMPLATE}
             - --in-actor-replay=true
-            - --prewarm-mode=open-loop-timer
-            - --prewarm-lead-ms=400
-            - --suspend-threshold-ms=500
-            - --kv-offload-threshold-ms=1500
+            - --unconditional-suspend
+            - --prewarm-mode=frame1
+            - --o4-kv-offload=${CPO_KV_OFFLOAD_ENABLED}
+            - --o6-session-kv-prewarm=${CPO_KV_OFFLOAD_ENABLED}
             - --replay-max-entries=4096
             - --replay-max-bytes=67108864
             - --replay-ttl=10m

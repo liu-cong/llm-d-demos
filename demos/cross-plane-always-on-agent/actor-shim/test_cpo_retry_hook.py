@@ -804,3 +804,39 @@ def test_sitecustomize_activate_from_env_boundaries() -> None:
     finally:
         httpx.Client.send = orig_send  # type: ignore[assignment]
         httpx.AsyncClient.send = orig_async_send  # type: ignore[assignment]
+
+
+def test_from_env_actor_name_socket_gethostname_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When ACTOR_NAME and HOSTNAME env vars are unset (AX gVisor pods), fall back to socket.gethostname()."""
+    import socket as _socket
+
+    monkeypatch.setattr(_socket, "gethostname", lambda: "hermes-ax-cpo-7a9b")
+
+    # 1. Explicit ACTOR_NAME takes precedence over HOSTNAME and socket.gethostname().
+    cfg_actor = CPORetryConfig.from_env(
+        {"ACTOR_NAME": "explicit-actor", "HOSTNAME": "pod-hostname"}
+    )
+    assert cfg_actor.actor_name == "explicit-actor"
+
+    # 2. HOSTNAME takes precedence over socket.gethostname() when ACTOR_NAME is unset/whitespace.
+    cfg_host = CPORetryConfig.from_env({"ACTOR_NAME": "   ", "HOSTNAME": "pod-hostname"})
+    assert cfg_host.actor_name == "pod-hostname"
+
+    # 3. Unset ACTOR_NAME & HOSTNAME falls back to socket.gethostname().
+    cfg_fallback = CPORetryConfig.from_env({})
+    assert cfg_fallback.actor_name == "hermes-ax-cpo-7a9b"
+
+    # 4. Unsafe hostname from socket.gethostname() is scrubbed to empty string.
+    monkeypatch.setattr(_socket, "gethostname", lambda: "bad host!\r\n")
+    cfg_bad = CPORetryConfig.from_env({})
+    assert cfg_bad.actor_name == ""
+
+    # 5. OSError from socket.gethostname() degrades cleanly to empty string.
+    def _boom() -> str:
+        raise OSError("gethostname failed")
+
+    monkeypatch.setattr(_socket, "gethostname", _boom)
+    cfg_err = CPORetryConfig.from_env({})
+    assert cfg_err.actor_name == ""

@@ -2,15 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Idempotent Kubernetes deployment script for the Cross-Plane Always-On Agent
 # delta overlay (Part 2):
-#   - router-predictor-proxy (deploy/01-router-predictor.yaml)
-#   - shared xplane CPO in Topology 1 mode (deploy/02-cpo.yaml)
+#   - single-container xplane CPO in Phase 2 Topology 1 mode (deploy/02-cpo.yaml)
+#     using direct ateapi-grpc, Frame-1 streaming wake, and unconditional suspend
+#     directly in front of upstream agent-substrate-epp
+#   - optional router-predictor-proxy (deploy/01-router-predictor.yaml) enabled
+#     only when --with-router-predictor or ENABLE_ROUTER_PREDICTOR=1 is set
 #
 # Reuses Part 1 (`../always-on-sandboxed-agent/`) for base manifests and
 # symmetric frontends (`adk-web`, `kagent`, `librechat`; no default).
 #
 # Supports `--base-dir <path>`, `--frontend adk-web|kagent|librechat`,
-# `--controller substrate|ax`, `--with-base`, `--overlay-only`, `--dry-run`,
-# and `--teardown`.
+# `--controller substrate|ax`, `--with-base`, `--overlay-only`,
+# `--with-router-predictor`, `--dry-run`, and `--teardown`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,6 +29,7 @@ FRONTEND="${FRONTEND:-}"
 CONTROLLER="${CONTROLLER:-substrate}"
 WITH_BASE=0
 OVERLAY_ONLY=0
+ENABLE_ROUTER_PREDICTOR="${ENABLE_ROUTER_PREDICTOR:-0}"
 MODE="apply"
 
 NAMESPACE="${NAMESPACE:-llm-d-agent-substrate}"
@@ -41,13 +45,12 @@ GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 
-# Standardize on upstream guides/agent-substrate/router service DNS in LLMD_NAMESPACE (:80 for Plane A);
-# router-predictor-proxy (:8086) implements SessionControlAPI for Plane B KV offload/prewarm.
+# Default Phase 2 architecture: single-container xplane talks directly to upstream
+# guides/agent-substrate/router (agent-substrate-epp:80) and Agent Substrate gRPC
+# (api.ate-system.svc:443) with zero sidecars and zero predictor proxy.
 UPSTREAM_LLMD_URL="${UPSTREAM_LLMD_URL:-http://agent-substrate-epp.${LLMD_NAMESPACE}.svc.cluster.local:80}"
-SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-http://router-predictor-proxy:8086}"
-CPO_ACTOR_BACKEND="${CPO_ACTOR_BACKEND:-ateapi-http}"
+CPO_ACTOR_BACKEND="${CPO_ACTOR_BACKEND:-ateapi-grpc}"
 ATE_GRPC_ENDPOINT="${ATE_GRPC_ENDPOINT:-api.ate-system.svc:443}"
-ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-http://127.0.0.1:8089}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
 WAKE_URL_TEMPLATE="${WAKE_URL_TEMPLATE:-}"
 TRACELAB_DATASET_FILE="${TRACELAB_DATASET_FILE:-${DEMO_DIR}/data/replay_sessions.jsonl}"
@@ -56,7 +59,7 @@ usage() {
   cat <<'EOF'
 Usage: deploy.sh [options]
 
-Deploy or preview the Part 2 cross-plane overlay (router-predictor-proxy + xplane CPO)
+Deploy or preview the Part 2 cross-plane overlay (single-container xplane CPO)
 layered on top of Part 1 (../always-on-sandboxed-agent/).
 
 Options:
@@ -69,6 +72,8 @@ Options:
                                     on session-router.
   --with-base                       Include Part 1 base manifests in --dry-run or --teardown
   --overlay-only                    In apply mode, skip Part 1 deploy (requires Part 1 running)
+  --with-router-predictor           Also deploy optional router-predictor-proxy (01-router-predictor.yaml)
+                                    and enable SessionControlAPI KV offload/prewarm hints
   --dry-run                         Render Kubernetes manifests to stdout without cluster access
   --teardown                        Delete Part 2 cross-plane resources from NAMESPACE
   -h, --help                        Show this help message
@@ -91,6 +96,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --overlay-only)
       OVERLAY_ONLY=1
+      shift
+      ;;
+    --with-router-predictor)
+      ENABLE_ROUTER_PREDICTOR=1
       shift
       ;;
     --base-dir)
@@ -185,22 +194,33 @@ fi
 normalize_image_registry
 
 ROUTER_PREDICTOR_IMAGE="${ROUTER_PREDICTOR_IMAGE:-${IMAGE_REGISTRY}/router-predictor-proxy:${IMAGE_TAG}}"
-XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REGISTRY}/xplane:v0.1.0}}"
-ATEAPI_HTTP_BRIDGE_IMAGE="${ATEAPI_HTTP_BRIDGE_IMAGE:-${IMAGE_REGISTRY}/ateapi-http-bridge:${IMAGE_TAG}}"
+XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REGISTRY}/xplane:v0.2.0}}"
+
+if (( ENABLE_ROUTER_PREDICTOR == 1 )); then
+  CPO_INFER_URL="${CPO_INFER_URL:-http://router-predictor-proxy:8086}"
+  SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-http://router-predictor-proxy:8086}"
+  CPO_KV_OFFLOAD_ENABLED="${CPO_KV_OFFLOAD_ENABLED:-true}"
+  MANIFESTS=(
+    "${SCRIPT_DIR}/01-router-predictor.yaml"
+    "${SCRIPT_DIR}/02-cpo.yaml"
+  )
+else
+  CPO_INFER_URL="${CPO_INFER_URL:-${UPSTREAM_LLMD_URL}}"
+  SESSION_CONTROL_URL="${SESSION_CONTROL_URL:-${UPSTREAM_LLMD_URL}}"
+  CPO_KV_OFFLOAD_ENABLED="${CPO_KV_OFFLOAD_ENABLED:-false}"
+  MANIFESTS=(
+    "${SCRIPT_DIR}/02-cpo.yaml"
+  )
+fi
 
 export NAMESPACE LLMD_NAMESPACE INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
 export CONTROLLER AX_GATEWAY_NAME
 export IMAGE_REGISTRY IMAGE_REPO IMAGE_TAG
-export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE ATEAPI_HTTP_BRIDGE_IMAGE
-export UPSTREAM_LLMD_URL SESSION_CONTROL_URL WAKE_URL_TEMPLATE
-export CPO_ACTOR_BACKEND ATE_API_ENDPOINT ATE_GRPC_ENDPOINT ATENET_ADDR
+export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE
+export UPSTREAM_LLMD_URL CPO_INFER_URL SESSION_CONTROL_URL CPO_KV_OFFLOAD_ENABLED WAKE_URL_TEMPLATE
+export CPO_ACTOR_BACKEND ATE_GRPC_ENDPOINT ATENET_ADDR
 
-VARS='${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_HTTP_BRIDGE_IMAGE} ${UPSTREAM_LLMD_URL} ${SESSION_CONTROL_URL} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_API_ENDPOINT} ${ATE_GRPC_ENDPOINT} ${INTERACTIVE_ATESPACE}'
-
-MANIFESTS=(
-  "${SCRIPT_DIR}/01-router-predictor.yaml"
-  "${SCRIPT_DIR}/02-cpo.yaml"
-)
+VARS='${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${UPSTREAM_LLMD_URL} ${CPO_INFER_URL} ${SESSION_CONTROL_URL} ${CPO_KV_OFFLOAD_ENABLED} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_GRPC_ENDPOINT} ${INTERACTIVE_ATESPACE}'
 
 if [[ "${MODE}" == "dry-run" ]]; then
   if (( WITH_BASE == 1 )); then
@@ -217,7 +237,7 @@ require_cmd kubectl
 
 if [[ "${MODE}" == "teardown" ]]; then
   echo "==> Removing Part 2 cross-plane workloads from namespace ${NAMESPACE}..."
-  for manifest in "${MANIFESTS[@]}"; do
+  for manifest in "${SCRIPT_DIR}/02-cpo.yaml" "${SCRIPT_DIR}/01-router-predictor.yaml"; do
     render_template "${manifest}" "${VARS}" | kubectl -n "${NAMESPACE}" delete --ignore-not-found=true -f -
   done
   kubectl -n "${NAMESPACE}" delete configmap tracelab-replay-dataset --ignore-not-found=true
@@ -250,7 +270,9 @@ else
   invoke_base_deploy
 fi
 
-sync_tracelab_configmap "${NAMESPACE}" "${TRACELAB_DATASET_FILE}" kubectl
+if (( ENABLE_ROUTER_PREDICTOR == 1 )); then
+  sync_tracelab_configmap "${NAMESPACE}" "${TRACELAB_DATASET_FILE}" kubectl
+fi
 
 for manifest in "${MANIFESTS[@]}"; do
   echo "==> Applying $(basename "${manifest}")"
@@ -258,12 +280,17 @@ for manifest in "${MANIFESTS[@]}"; do
 done
 
 echo "==> Waiting for Part 2 cross-plane rollouts in ${NAMESPACE}..."
-kubectl -n "${NAMESPACE}" rollout status deployment/router-predictor-proxy --timeout=120s
+if (( ENABLE_ROUTER_PREDICTOR == 1 )); then
+  kubectl -n "${NAMESPACE}" rollout status deployment/router-predictor-proxy --timeout=120s
+fi
 kubectl -n "${NAMESPACE}" rollout status deployment/cpo --timeout=120s
 
 echo "==> Cross-plane overlay deployed in ${NAMESPACE} (controller=${CONTROLLER}):"
 echo "    xplane CPO:            svc/cpo:8085 (data), svc/cpo:9090 (admin)"
-echo "    router-predictor-proxy: svc/router-predictor-proxy:8086"
+echo "    Upstream inference:    ${CPO_INFER_URL}"
+if (( ENABLE_ROUTER_PREDICTOR == 1 )); then
+  echo "    router-predictor-proxy: svc/router-predictor-proxy:8086 (optional)"
+fi
 echo "    Grafana dashboard:     deploy/observability/grafana-cross-plane-dashboard.json"
 if [[ "${CONTROLLER}" == "ax" ]]; then
   echo "    AX Gateway binding:    session-router AX_GATEWAY_NAME=${AX_GATEWAY_NAME}"

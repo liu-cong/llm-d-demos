@@ -167,7 +167,14 @@ class CPORetryConfig:
                 raise CPORetryValidationError(f"{key} must be finite, got {raw!r}")
             return val
 
-        raw_actor = (src.get("ACTOR_NAME") or src.get("HOSTNAME") or "").strip()
+        raw_actor = (src.get("ACTOR_NAME") or "").strip() or (
+            src.get("HOSTNAME") or ""
+        ).strip()
+        if not raw_actor:
+            try:
+                raw_actor = (socket.gethostname() or "").strip()
+            except OSError:
+                raw_actor = ""
         if raw_actor and not _SAFE_HEADER_TOKEN_RE.fullmatch(raw_actor):
             raw_actor = ""
         model_url = (src.get("MODEL_BASE_URL") or src.get("CPO_URL") or "").strip()

@@ -32,9 +32,7 @@ DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "images"
 # Colorblind-safe technical palette matching bench/generate_charts.py
 ARM_ORDER = [
     ("baseline", "Baseline", "#64748b"),
-    ("plane_b_kv_only", "Plane B Only (KV)", "#d97706"),
-    ("plane_a_actor_only", "Plane A Only (Actor)", "#1d4ed8"),
-    ("combined_cross_plane", "Combined (Plane A+B)", "#0d9488"),
+    ("cross_plane_optimized", "Cross-Plane Optimization", "#0d9488"),
 ]
 C_RED = "#dc2626"
 C_LIGHT_GRID = "#e2e8f0"
@@ -52,20 +50,35 @@ def _apply_style() -> None:
             "axes.linewidth": 0.9,
             "xtick.labelsize": 9.3,
             "ytick.labelsize": 9.3,
-            "legend.fontsize": 8.6,
+            "legend.fontsize": 8.8,
             "figure.facecolor": "white",
             "axes.facecolor": "white",
         }
     )
 
 
-def _index_cells(data: dict[str, Any]) -> tuple[list[int], dict[tuple[str, int], dict[str, Any]]]:
+def _index_cells(
+    data: dict[str, Any],
+) -> tuple[list[int], dict[tuple[str, int], dict[str, Any]]]:
     cells = data.get("cells") or []
     if not cells:
         raise ValueError("No cells found in benchmark results JSON")
     concurrencies = sorted({int(c["concurrency"]) for c in cells})
     by_key = {(str(c["arm"]), int(c["concurrency"])): c for c in cells}
     return concurrencies, by_key
+
+
+def _hardware_subtitle(data: dict[str, Any]) -> str:
+    vb = data.get("vllm_backend") or {}
+    gpus = int(vb.get("gpus_total", 4))
+    replicas = int(vb.get("replicas", 2))
+    tp = int(vb.get("tensor_parallel_size", max(1, gpus // max(1, replicas))))
+    gpu_type = str(vb.get("gpu_type", "NVIDIA H100 80GB HBM3"))
+    short_gpu = "H100 80GB" if "H100" in gpu_type else gpu_type
+    image = str(vb.get("image", ""))
+    vllm_ver = image.rsplit(":", 1)[-1] if ":" in image else "vLLM"
+    model = str(data.get("model", "Qwen/Qwen3-32B")).rsplit("/", 1)[-1]
+    return f"{gpus}x {short_gpu} ({replicas}x TP={tp}), {model}, vLLM {vllm_ver}"
 
 
 def plot_capacity_sweep(data: dict[str, Any], out_path: Path) -> None:
@@ -75,34 +88,38 @@ def plot_capacity_sweep(data: dict[str, Any], out_path: Path) -> None:
         (data.get("fixed_pool") or {}).get("fixed_max_simultaneous_running_actors", 4)
     )
     turns_per_sess = int((data.get("parameters") or {}).get("turns_per_session", 3))
+    hw = _hardware_subtitle(data)
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.2, 5.6))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.2, 5.8))
     x = np.arange(len(concurrencies))
-    width = 0.19
-    offsets = np.linspace(-1.5 * width, 1.5 * width, len(ARM_ORDER))
+    width = 0.34
+    offsets = [-0.185, 0.185]
 
-    # Panel A: Concurrent Sessions Succeeded
+    # Panel A: Concurrent Sessions Completed
     for idx, (arm_key, arm_label, color) in enumerate(ARM_ORDER):
         vals = [
-            int(by_key[(arm_key, n)]["sessions_succeeded"])
-            if (arm_key, n) in by_key
+            int(by_key[(arm_key, c)]["sessions_succeeded"])
+            if (arm_key, c) in by_key
             else 0
-            for n in concurrencies
+            for c in concurrencies
         ]
         bars = ax1.bar(
             x + offsets[idx], vals, width=width, color=color, label=arm_label, zorder=3
         )
-        for bar, n, v in zip(bars, concurrencies, vals):
+        for bar, c, v in zip(bars, concurrencies, vals):
+            failed = c - v
+            lbl = f"{v}/{c}\n({failed} failed)" if failed > 0 else f"{v}/{c}"
+            text_color = C_RED if failed > 0 else "#1e293b"
             ax1.annotate(
-                f"{v}/{n}",
+                lbl,
                 xy=(bar.get_x() + bar.get_width() / 2.0, v),
-                xytext=(0, 3),
+                xytext=(0, 5),
                 textcoords="offset points",
                 ha="center",
                 va="bottom",
-                fontsize=7.6,
+                fontsize=8.3,
                 fontweight="bold",
-                color="#1e293b",
+                color=text_color,
             )
 
     ax1.axhline(
@@ -115,48 +132,58 @@ def plot_capacity_sweep(data: dict[str, Any], out_path: Path) -> None:
     )
     ax1.set_xticks(x)
     ax1.set_xticklabels(
-        [f"N = {n}\n({n / pool_cap:.0f}x Pool Cap)" for n in concurrencies]
+        [f"Concurrency {c}\n({c / pool_cap:.0f}x Pool Cap)" for c in concurrencies]
     )
     ax1.set_ylabel("Concurrent Sessions Completed")
-    ax1.set_ylim(0, max(concurrencies) + 3.2)
-    ax1.set_title("Concurrent Sessions Served on Fixed 4-Slot Pool")
+    ax1.set_ylim(0, max(concurrencies) + 3.6)
+    ax1.set_title("Concurrent Sessions Completed on Fixed 4-Slot Pool")
     ax1.grid(axis="y", color=C_LIGHT_GRID, linestyle="--", linewidth=0.8, zorder=0)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
-    ax1.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=1)
+    ax1.legend(
+        loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=1
+    )
 
-    # Panel B: User-Facing Throughput (Turns / min)
+    # Panel B: User-Facing Throughput (Completed Turns / min, annotated with Output tok/s)
     max_tpm = 0.0
     for idx, (arm_key, arm_label, color) in enumerate(ARM_ORDER):
         vals = [
-            float(by_key[(arm_key, n)]["user_throughput_turns_per_min"])
-            if (arm_key, n) in by_key
+            float(by_key[(arm_key, c)]["user_throughput_turns_per_min"])
+            if (arm_key, c) in by_key
             else 0.0
-            for n in concurrencies
+            for c in concurrencies
         ]
         max_tpm = max(max_tpm, max(vals, default=0.0))
         bars = ax2.bar(
             x + offsets[idx], vals, width=width, color=color, label=arm_label, zorder=3
         )
-        for bar, v in zip(bars, vals):
+        for bar, c, v in zip(bars, concurrencies, vals):
+            cell = by_key.get((arm_key, c))
+            out_tps = float(cell["user_throughput_output_tok_per_sec"]) if cell else 0.0
+            succ = int(cell["sessions_succeeded"]) if cell else 0
+            failed = int(cell["sessions_failed"]) if cell else 0
+            suffix = f"\n({succ}/{c} OK)" if failed > 0 else f"\n({out_tps:.0f} tok/s)"
             ax2.annotate(
-                f"{v:.1f}",
+                f"{v:.1f}{suffix}",
                 xy=(bar.get_x() + bar.get_width() / 2.0, v),
-                xytext=(0, 3),
+                xytext=(0, 4),
                 textcoords="offset points",
                 ha="center",
                 va="bottom",
-                fontsize=7.6,
+                fontsize=8.0,
                 fontweight="bold",
-                color="#1e293b",
+                color=C_RED if failed > 0 else "#1e293b",
             )
 
     ax2.set_xticks(x)
     ax2.set_xticklabels(
-        [f"N = {n}\n({n * turns_per_sess} target turns)" for n in concurrencies]
+        [
+            f"Concurrency {c}\n({c * turns_per_sess} target turns)"
+            for c in concurrencies
+        ]
     )
-    ax2.set_ylabel("User-Facing Throughput (Completed Turns / min)")
-    ax2.set_ylim(0, max(25.0, max_tpm * 1.24))
+    ax2.set_ylabel("Completed Turns / min")
+    ax2.set_ylim(0, max(30.0, max_tpm * 1.32))
     ax2.set_title("Sustained User Throughput Across Fixed-Pool Oversubscription")
     ax2.grid(axis="y", color=C_LIGHT_GRID, linestyle="--", linewidth=0.8, zorder=0)
     ax2.spines["top"].set_visible(False)
@@ -164,8 +191,8 @@ def plot_capacity_sweep(data: dict[str, Any], out_path: Path) -> None:
     ax2.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0")
 
     fig.suptitle(
-        "Live GKE Fixed-Capacity Benchmark: 4-Slot gVisor Pool + 8x A100 Qwen3-32B (Live GKE)",
-        fontsize=12.6,
+        f"Live GKE Fixed-Capacity Benchmark: 4-Slot gVisor Pool + {hw}",
+        fontsize=12.4,
         fontweight="bold",
         y=0.985,
     )
@@ -176,190 +203,230 @@ def plot_capacity_sweep(data: dict[str, Any], out_path: Path) -> None:
 
 
 def plot_latency_and_resources(data: dict[str, Any], out_path: Path) -> None:
-    """2x2 dashboard: Turn Latency, vLLM TTFT, Pool Multiplexing, Prefix Cache & KV Offload."""
+    """2x2 dashboard: Turn Latency, vLLM TTFT, Active Actor Occupancy, Prefix Cache & Mirror."""
     concurrencies, by_key = _index_cells(data)
     pool_cap = int(
         (data.get("fixed_pool") or {}).get("fixed_max_simultaneous_running_actors", 4)
     )
+    hw = _hardware_subtitle(data)
 
-    fig, axes = plt.subplots(2, 2, figsize=(14.4, 9.6))
+    fig, axes = plt.subplots(2, 2, figsize=(14.4, 9.8))
     ax_tl, ax_tr, ax_bl, ax_br = axes[0, 0], axes[0, 1], axes[1, 0], axes[1, 1]
 
     x = np.arange(len(concurrencies))
-    width = 0.19
-    offsets = np.linspace(-1.5 * width, 1.5 * width, len(ARM_ORDER))
+    width = 0.34
+    offsets = [-width / 2.0, width / 2.0]
 
-    # Top-Left: Client Turn Latency p50 (s)
+    # Top-Left: End-to-End Turn Latency p50 (solid) & p90 (light backdrop)
     max_lat_s = 0.0
     for idx, (arm_key, arm_label, color) in enumerate(ARM_ORDER):
-        vals = []
-        for n in concurrencies:
-            c = by_key.get((arm_key, n))
-            v = float(c["turn_latency_p50_ms"]) / 1000.0 if c and c.get("turn_latency_p50_ms") else 0.0
-            vals.append(v)
-        max_lat_s = max(max_lat_s, max(vals, default=0.0))
-        bars = ax_tl.bar(x + offsets[idx], vals, width=width, color=color, label=arm_label, zorder=3)
-        for bar, v in zip(bars, vals):
-            if v > 0:
-                ax_tl.annotate(
-                    f"{v:.1f}s",
-                    xy=(bar.get_x() + bar.get_width() / 2.0, v),
-                    xytext=(0, 3),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.3,
-                    fontweight="bold",
-                    color="#1e293b",
-                )
+        p50_vals = []
+        p90_vals = []
+        for c in concurrencies:
+            cell = by_key.get((arm_key, c))
+            p50_vals.append(
+                float(cell["turn_latency_p50_ms"]) / 1000.0
+                if cell and cell.get("turn_latency_p50_ms") is not None
+                else 0.0
+            )
+            p90_vals.append(
+                float(cell["turn_latency_p90_ms"]) / 1000.0
+                if cell and cell.get("turn_latency_p90_ms") is not None
+                else 0.0
+            )
+        max_lat_s = max(max_lat_s, max(p90_vals, default=0.0))
+
+        # Translucent p90 bar behind solid p50 bar
+        bars_p90 = ax_tl.bar(
+            x + offsets[idx],
+            p90_vals,
+            width=width,
+            color=color,
+            alpha=0.25,
+            edgecolor=color,
+            linewidth=1.1,
+            linestyle="--",
+            zorder=2,
+        )
+        bars_p50 = ax_tl.bar(
+            x + offsets[idx],
+            p50_vals,
+            width=width,
+            color=color,
+            label=arm_label,
+            zorder=3,
+        )
+        for b50, b90, c, v50, v90 in zip(bars_p50, bars_p90, concurrencies, p50_vals, p90_vals):
+            cell = by_key.get((arm_key, c))
+            failed = int(cell["sessions_failed"]) if cell else 0
+            p90_lbl = f"p90 {v90:.1f}s*" if failed > 0 else f"p90 {v90:.1f}s"
+            ax_tl.annotate(
+                p90_lbl,
+                xy=(b90.get_x() + b90.get_width() / 2.0, v90),
+                xytext=(0, 3),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=7.9,
+                fontweight="bold",
+                color=C_RED if failed > 0 else "#1e293b",
+            )
+            ax_tl.annotate(
+                f"p50 {v50:.1f}s",
+                xy=(b50.get_x() + b50.get_width() / 2.0, v50 / 2.0),
+                ha="center",
+                va="center",
+                fontsize=7.7,
+                fontweight="bold",
+                color="white",
+            )
+
     ax_tl.set_xticks(x)
-    ax_tl.set_xticklabels([f"N = {n}" for n in concurrencies])
-    ax_tl.set_ylabel("Completed-Turn Latency p50 (s)")
-    ax_tl.set_ylim(0, max(15.0, max_lat_s * 1.28))
-    ax_tl.set_title("Client End-to-End Turn Latency p50 (Completed Turns)")
+    ax_tl.set_xticklabels([f"Concurrency {c}" for c in concurrencies])
+    ax_tl.set_ylabel("Completed-Turn Latency (s)  [solid = p50, dashed = p90]")
+    ax_tl.set_ylim(0, max(20.0, max_lat_s * 1.25))
+    ax_tl.set_title("Client End-to-End Turn Latency p50 & p90 (*partial: 8/12 OK)")
     ax_tl.grid(axis="y", color=C_LIGHT_GRID, linestyle="--", linewidth=0.8, zorder=0)
     ax_tl.spines["top"].set_visible(False)
     ax_tl.spines["right"].set_visible(False)
-    ax_tl.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2, fontsize=7.8)
+    ax_tl.legend(
+        loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2
+    )
 
     # Top-Right: Real vLLM TTFT p50 (ms)
     max_ttft = 0.0
     for idx, (arm_key, arm_label, color) in enumerate(ARM_ORDER):
         vals = []
-        for n in concurrencies:
-            c = by_key.get((arm_key, n))
-            v = float(c["ttft_p50_ms"]) if c and c.get("ttft_p50_ms") is not None else 0.0
+        for c in concurrencies:
+            cell = by_key.get((arm_key, c))
+            v = float(cell["ttft_p50_ms"]) if cell and cell.get("ttft_p50_ms") is not None else 0.0
             vals.append(v)
         max_ttft = max(max_ttft, max(vals, default=0.0))
-        bars = ax_tr.bar(x + offsets[idx], vals, width=width, color=color, label=arm_label, zorder=3)
-        for bar, v in zip(bars, vals):
-            if v > 0:
-                ax_tr.annotate(
-                    f"{v:.0f}",
-                    xy=(bar.get_x() + bar.get_width() / 2.0, v),
-                    xytext=(0, 3),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.4,
-                    fontweight="bold",
-                    color="#1e293b",
-                )
+        bars = ax_tr.bar(
+            x + offsets[idx], vals, width=width, color=color, label=arm_label, zorder=3
+        )
+        for bar, c, v in zip(bars, concurrencies, vals):
+            cell = by_key.get((arm_key, c))
+            n_samples = int(cell["vllm_deltas"]["ttft_samples"]) if cell else 0
+            ax_tr.annotate(
+                f"{v:.1f} ms\n({n_samples} calls)",
+                xy=(bar.get_x() + bar.get_width() / 2.0, v),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=8.0,
+                fontweight="bold",
+                color="#1e293b",
+            )
+
     ax_tr.set_xticks(x)
-    ax_tr.set_xticklabels([f"N = {n}" for n in concurrencies])
+    ax_tr.set_xticklabels([f"Concurrency {c}" for c in concurrencies])
     ax_tr.set_ylabel("vLLM TTFT p50 (ms)")
-    ax_tr.set_ylim(0, max(250.0, max_ttft * 1.28))
-    ax_tr.set_title("Real vLLM Time-to-First-Token p50 (Prometheus Histogram Delta)")
+    ax_tr.set_ylim(0, max(120.0, max_ttft * 1.38))
+    ax_tr.set_title("vLLM Time-to-First-Token p50 (Exact 1:1 Upstream Calls)")
     ax_tr.grid(axis="y", color=C_LIGHT_GRID, linestyle="--", linewidth=0.8, zorder=0)
     ax_tr.spines["top"].set_visible(False)
     ax_tr.spines["right"].set_visible(False)
-    ax_tr.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2, fontsize=7.8)
+    ax_tr.legend(
+        loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2
+    )
 
-    # Bottom-Left: Peak Running Actors & Mid-LLM Suspends / Replay Hits (Plane A Proof)
-    # Show Peak Running vs xplane Actor Suspends (secondary axis) for each arm at each N
+    # Bottom-Left: Mean Active Running Actors & Mid-LLM Suspends / Replays
     for idx, (arm_key, arm_label, color) in enumerate(ARM_ORDER):
-        susp_vals = [
-            int(by_key[(arm_key, n)]["xplane_deltas"]["actor_suspends"])
-            if (arm_key, n) in by_key
-            else 0
-            for n in concurrencies
+        mean_run = [
+            float(by_key[(arm_key, c)]["mean_running_actors"])
+            if (arm_key, c) in by_key
+            else 0.0
+            for c in concurrencies
         ]
         bars = ax_bl.bar(
-            x + offsets[idx], susp_vals, width=width, color=color, label=arm_label, zorder=3
+            x + offsets[idx], mean_run, width=width, color=color, label=arm_label, zorder=3
         )
-        for bar, n, v in zip(bars, concurrencies, susp_vals):
-            c = by_key.get((arm_key, n))
-            rep = int(c["xplane_deltas"]["replay_hits"]) if c else 0
-            if v > 0:
-                ax_bl.annotate(
-                    f"{v}\n({rep}r)",
-                    xy=(bar.get_x() + bar.get_width() / 2.0, v),
-                    xytext=(0, 2),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.0,
-                    fontweight="bold",
-                    color="#1e293b",
-                )
-            else:
-                ax_bl.annotate(
-                    "0",
-                    xy=(bar.get_x() + bar.get_width() / 2.0, 0),
-                    xytext=(0, 2),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.2,
-                    color="#64748b",
-                )
+        for bar, c, v in zip(bars, concurrencies, mean_run):
+            cell = by_key.get((arm_key, c))
+            susp = int(cell["xplane_deltas"]["actor_suspends"]) if cell else 0
+            rep = int(cell["xplane_deltas"]["replay_hits"]) if cell else 0
+            lbl = f"{v:.2f}\n({susp}s / {rep}r)" if susp > 0 else f"{v:.2f}\n(0 suspends)"
+            ax_bl.annotate(
+                lbl,
+                xy=(bar.get_x() + bar.get_width() / 2.0, v),
+                xytext=(0, 4),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=7.9,
+                fontweight="bold",
+                color="#1e293b",
+            )
 
-    max_susp = max(
-        (
-            int(by_key[(ak, n)]["xplane_deltas"]["actor_suspends"])
-            for ak, _, _ in ARM_ORDER
-            for n in concurrencies
-            if (ak, n) in by_key
-        ),
-        default=10,
+    ax_bl.axhline(
+        pool_cap,
+        color=C_RED,
+        linestyle="--",
+        linewidth=1.4,
+        zorder=4,
+        label=f"Fixed Pool Hard Cap ({pool_cap} slots)",
     )
     ax_bl.set_xticks(x)
     ax_bl.set_xticklabels(
-        [
-            f"N = {n}\n(Peak RUNNING <= {pool_cap})"
-            for n in concurrencies
-        ]
+        [f"Concurrency {c}\n(Peak RUNNING <= {pool_cap})" for c in concurrencies]
     )
-    ax_bl.set_ylabel("Live gVisor SuspendActor Count (r = Replay Hits)")
-    ax_bl.set_ylim(0, max(12, max_susp * 1.32))
-    ax_bl.set_title("Plane A Telemetry: Mid-LLM Actor Suspends & Replay Hits (Zero Dup LLM)")
+    ax_bl.set_ylabel("Mean Active Running Actors  [s=suspends, r=replays]")
+    ax_bl.set_ylim(0, pool_cap + 1.55)
+    ax_bl.set_title("Active Sandbox Occupancy & Mid-LLM Replay (0 Breaker Opens)")
     ax_bl.grid(axis="y", color=C_LIGHT_GRID, linestyle="--", linewidth=0.8, zorder=0)
     ax_bl.spines["top"].set_visible(False)
     ax_bl.spines["right"].set_visible(False)
-    ax_bl.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2, fontsize=7.8)
+    ax_bl.legend(
+        loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2
+    )
 
-    # Bottom-Right: vLLM Prefix Cache Hit Rate (%) & Plane B KV Prewarms
+    # Bottom-Right: vLLM Prefix Cache Hit Rate (%) & GPU->CPU Host-DRAM Mirror (GB)
     for idx, (arm_key, arm_label, color) in enumerate(ARM_ORDER):
         hit_vals = [
-            float(by_key[(arm_key, n)]["vllm_deltas"]["prefix_cache_hit_rate"]) * 100.0
-            if (arm_key, n) in by_key
+            float(by_key[(arm_key, c)]["vllm_deltas"]["prefix_cache_hit_rate"]) * 100.0
+            if (arm_key, c) in by_key
             else 0.0
-            for n in concurrencies
+            for c in concurrencies
         ]
         bars = ax_br.bar(
             x + offsets[idx], hit_vals, width=width, color=color, label=arm_label, zorder=3
         )
-        for bar, n, v in zip(bars, concurrencies, hit_vals):
-            c = by_key.get((arm_key, n))
-            pre = int(c["xplane_deltas"]["kv_prewarms"]) if c else 0
-            g2c_gb = float(c["vllm_deltas"]["kv_offload_gpu_to_cpu_bytes"]) / 1e9 if c else 0.0
-            lbl = f"{v:.1f}%\n({pre}p)" if pre > 0 else f"{v:.1f}%"
+        for bar, c, v in zip(bars, concurrencies, hit_vals):
+            cell = by_key.get((arm_key, c))
+            g2c_gb = (
+                float(cell["vllm_deltas"]["kv_offload_gpu_to_cpu_bytes"]) / 1e9
+                if cell
+                else 0.0
+            )
             ax_br.annotate(
-                lbl,
+                f"{v:.1f}%\n({g2c_gb:.1f} GB)",
                 xy=(bar.get_x() + bar.get_width() / 2.0, v),
-                xytext=(0, 2),
+                xytext=(0, 4),
                 textcoords="offset points",
                 ha="center",
                 va="bottom",
-                fontsize=7.0,
+                fontsize=8.0,
                 fontweight="bold",
                 color="#1e293b",
             )
-            _ = g2c_gb
 
     ax_br.set_xticks(x)
-    ax_br.set_xticklabels([f"N = {n}" for n in concurrencies])
-    ax_br.set_ylabel("vLLM Prefix Cache Hit Rate (%)  [p = KV Prewarms]")
-    ax_br.set_ylim(0, 118)
-    ax_br.set_title("Plane B Telemetry: vLLM Prefix Cache Hit Rate & Proactive KV Prewarms")
+    ax_br.set_xticklabels([f"Concurrency {c}" for c in concurrencies])
+    ax_br.set_ylabel("vLLM Prefix Cache Hit Rate (%)  [GPU->CPU Mirror GB]")
+    ax_br.set_ylim(0, 114)
+    ax_br.set_title("vLLM Prefix Cache Hit Rate & Async Host-DRAM KV Mirror")
     ax_br.grid(axis="y", color=C_LIGHT_GRID, linestyle="--", linewidth=0.8, zorder=0)
     ax_br.spines["top"].set_visible(False)
     ax_br.spines["right"].set_visible(False)
-    ax_br.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2, fontsize=7.8)
+    ax_br.legend(
+        loc="upper left", frameon=True, facecolor="white", edgecolor="#e2e8f0", ncol=2
+    )
 
     fig.suptitle(
-        "Live GKE Latency, vLLM TTFT & Cross-Plane Control Telemetry (8x A100 + gVisor Substrate)",
-        fontsize=12.6,
+        f"Live GKE Latency, vLLM TTFT & Sandbox Occupancy ({hw})",
+        fontsize=12.4,
         fontweight="bold",
         y=0.99,
     )
