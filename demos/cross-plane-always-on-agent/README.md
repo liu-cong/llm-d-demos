@@ -17,6 +17,7 @@ Delta overlay on [`demos/always-on-sandboxed-agent/`](../always-on-sandboxed-age
   - [Shared Upstream Prerequisites](../../shared/docs/upstream-prerequisites.md)
   - [Agent Substrate Guide](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
   - [Agent Substrate Control Plane (`agent-substrate/substrate`)](https://github.com/agent-substrate/substrate) and [GKE Substrate Setup (`ai-on-gke/substrate-gke`)](https://github.com/ai-on-gke/substrate-gke)
+  - [AX (`google/ax`)](https://github.com/google/ax)
   - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing)
   - [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing)
   - [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
@@ -29,11 +30,12 @@ Delta overlay on [`demos/always-on-sandboxed-agent/`](../always-on-sandboxed-age
 | `OWNERS` | Demo maintainers and approvers | Demo metadata |
 | `README.md` | Delta layout, hardware provenance, prerequisites, and reproduction guide | Demo metadata |
 | `demo.yaml` | Catalog Schema v1 manifest | Demo metadata |
-| `../always-on-sandboxed-agent/` | Part 1 base (`adk-web`, `kagent`, `librechat`, `session-router`) invoked via `--with-base` / `BASE_DIR` | Part 1 base (reused) |
-| `actor-shim/` | In-actor `httpx`/`aiohttp` retry hook (`cpo_retry_hook.py`) and unit tests (`test_cpo_retry_hook.py`) | Part 2 overlay |
+| `../always-on-sandboxed-agent/` | Part 1 base (`adk-web`, `kagent`, `librechat`, `session-router` for `substrate` and `ax`) invoked via `--with-base` / `BASE_DIR` | Part 1 base (reused) |
+| `actor-shim/` | In-actor `httpx`/`aiohttp` retry hook (`cpo_retry_hook.py`), Python auto-loader (`sitecustomize.py`), OCI volume `Dockerfile`, and unit tests (`test_cpo_retry_hook.py`) | Part 2 overlay |
 | `deploy/01-router-predictor.yaml` | `router-predictor-proxy` Deployment and Service mounting `ConfigMap/tracelab-replay-dataset` | Part 2 overlay |
 | `deploy/02-cpo.yaml` | `xplane` CPO Topology 1 ServiceAccount, Deployment, and Service | Part 2 overlay |
-| `deploy/deploy.sh` | Layered installer (`--base-dir`, `--frontend`, `--with-base`, `--overlay-only`, `--dry-run`, `--teardown`) | Part 2 overlay |
+| `deploy/ax/` | AX mode (`CONTROLLER=ax`): `cpo-egress` Gateway (`gateway-cpo-egress.yaml.tmpl`) and symmetric `hermes-ax` / `opencode-ax` ActorTemplate (`actor-template-cpo-ax.yaml.tmpl`) | Controller (ax) |
+| `deploy/deploy.sh` | Layered installer (`--base-dir`, `--frontend`, `--controller substrate\|ax`, `--with-base`, `--overlay-only`, `--dry-run`, `--teardown`) | Part 2 overlay |
 | `deploy/observability/` | Combined Plane A + Plane B Grafana dashboard (`grafana-cross-plane-dashboard.json`) | Part 2 overlay |
 | `router-plugin/` | Go `router-predictor-proxy` (`predictor.go`, `epp_plugin.go`, `predictor_test.go`, `Dockerfile`) | Part 2 overlay |
 | `bench/` | Live GKE capacity sweep, E2E CPO bench, TraceLab ablation, chart scripts, and JSON results | Benchmarks & docs |
@@ -94,23 +96,29 @@ The manifests in `deploy/` layer `router-predictor-proxy` and `xplane` CPO onto 
 
 ### Deploy & Reproduce
 
-When invoking Part 1 (`--with-base` or `deploy` without `--overlay-only`), `FRONTEND` is required (`adk-web`, `kagent`, or `librechat`, with no default):
+When invoking Part 1 (`--with-base` or `deploy` without `--overlay-only`), `FRONTEND` is required (`adk-web`, `kagent`, or `librechat`, with no default). Pass `CONTROLLER=ax` (or `--controller ax`) for the AX (`google/ax`) Task/Gateway control plane, or leave the default `CONTROLLER=substrate` for direct Agent Substrate:
 
 ```bash
 # Preview Part 2 cross-plane manifests standalone (works without Part 1 checked out)
 ./deploy/deploy.sh --dry-run
+./deploy/deploy.sh --controller ax --dry-run
 
 # Preview full stacked Part 1 + Part 2 manifests (explicit --frontend required)
-./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --dry-run
+./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller substrate --dry-run
+./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller ax --dry-run
 
 # Deploy Part 1 base (adk-web | kagent | librechat) + Part 2 overlay
 export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
 export NAMESPACE="llm-d-agent-substrate"
 export TRACELAB_DATASET_FILE="/path/to/replay_sessions.jsonl"
-make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web
+make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web CONTROLLER=substrate
+# Or with AX Task/Gateway lifecycle (wires AX_GATEWAY_NAME=cpo-egress on session-router):
+make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web CONTROLLER=ax
 
 # Or layer ONLY Part 2 onto an already-running Part 1 namespace (no FRONTEND needed)
-make -C demos/cross-plane-always-on-agent deploy-overlay
+make -C demos/cross-plane-always-on-agent deploy-overlay CONTROLLER=substrate
+# With AX, --overlay-only also updates deployment/session-router with AX_GATEWAY_NAME=cpo-egress:
+make -C demos/cross-plane-always-on-agent deploy-overlay CONTROLLER=ax
 
 # Optional: reproduce the live fixed-capacity sweep (inside cluster bench-driver)
 make -C demos/cross-plane-always-on-agent benchmark
@@ -125,14 +133,43 @@ uv run --with matplotlib python3 bench/generate_charts.py
 python3 bench/cpo_e2e_bench.py --cpo-url http://127.0.0.1:8085 --cpo-admin-url http://127.0.0.1:9090 --atespace "${INTERACTIVE_ATESPACE:-agent-hermes-interactive}" --model "${MODEL_NAME:-Qwen/Qwen3-32B}"
 ```
 
+### AX (`google/ax`) Mode (`CONTROLLER=ax`)
+
+Part 2 supports Part 1's `CONTROLLER=ax` mode symmetrically for both **Hermes** (`HARNESS_WORKLOAD=hermes`, `ACTOR_TEMPLATE=hermes-ax`) and **OpenCode** (`HARNESS_WORKLOAD=opencode`, `ACTOR_TEMPLATE=opencode-ax`) with zero harness preference. After completing the Part 1 AX prerequisites in [`../always-on-sandboxed-agent/deploy/ax/README.md`](../always-on-sandboxed-agent/deploy/ax/README.md) (`ax install` v0.4.0, `atenet-router` SPIFFE allowlist, and `workerpool-ax.yaml.tmpl`):
+
+1. **Build and push the `cpo-shim` OCI image volume** (read-only `/opt/cpo-shim` volume packaging `cpo_retry_hook.py` and `sitecustomize.py`, world-readable `0644` for `ax-runner` UID `1000`):
+
+   ```bash
+   docker build -f demos/cross-plane-always-on-agent/actor-shim/Dockerfile \
+     -t "${IMAGE_REGISTRY}/cpo-shim:latest" demos/cross-plane-always-on-agent/actor-shim
+   docker push "${IMAGE_REGISTRY}/cpo-shim:latest"
+   export CPO_SHIM_VOLUME_IMAGE="$(docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "${IMAGE_REGISTRY}/cpo-shim:latest" | grep -m1 "^${IMAGE_REGISTRY}/cpo-shim@")"
+   ```
+
+2. **Create the Part 2 AX `cpo-egress` Gateway** (`deploy/ax/gateway-cpo-egress.yaml.tmpl`, allowing HTTP egress to `cpo.${NAMESPACE}.svc.cluster.local:8085`):
+
+   ```bash
+   envsubst < demos/cross-plane-always-on-agent/deploy/ax/gateway-cpo-egress.yaml.tmpl | ax apply -f -
+   ```
+
+3. **Create the CPO-wired AX `ActorTemplate`** (`deploy/ax/actor-template-cpo-ax.yaml.tmpl`, setting `MODEL_BASE_URL=http://cpo.${NAMESPACE}.svc.cluster.local:8085/v1`, `CPO_RETRY_ENABLED=true`, `PYTHONPATH=/opt/cpo-shim`, and mounting `/opt/cpo-shim` alongside `/opt/ax`):
+
+   ```bash
+   # Set HARNESS_WORKLOAD=hermes ACTOR_TEMPLATE=hermes-ax OR HARNESS_WORKLOAD=opencode ACTOR_TEMPLATE=opencode-ax
+   envsubst < demos/cross-plane-always-on-agent/deploy/ax/actor-template-cpo-ax.yaml.tmpl | kubectl ate create actor-template -f -
+   ```
+
+4. **Deploy with `CONTROLLER=ax`** (`make -C demos/cross-plane-always-on-agent deploy FRONTEND=<fe> CONTROLLER=ax` or `deploy-overlay CONTROLLER=ax`). This forwards `--controller ax` to Part 1 and wires `AX_GATEWAY_NAME=cpo-egress` on `session-router` so every AX `Task` binds to `cpo-egress`.
+
 Import `deploy/observability/grafana-cross-plane-dashboard.json` into Grafana (**Dashboards -> Import -> Upload dashboard JSON file**, selecting your Prometheus datasource) for combined Plane A and Plane B observability.
 
 ## Architecture
 
-1. **Part 1 Interactive Front Door (`../always-on-sandboxed-agent/`):** Symmetric frontends (**Google ADK Web**, **kagent**, or **LibreChat (MIT)**), headless `session-router`, Agent Substrate SPIFFE mTLS ingress, and `IdleSuspender`.
+1. **Part 1 Interactive Front Door (`../always-on-sandboxed-agent/`):** Symmetric frontends (**Google ADK Web**, **kagent**, or **LibreChat (MIT)**), headless `session-router` (`CONTROLLER=substrate` or `CONTROLLER=ax` with `AX_GATEWAY_NAME=cpo-egress`), Agent Substrate SPIFFE mTLS ingress, and `IdleSuspender`.
 2. **Router Predictor Proxy (`router-plugin/`):** Standalone Go proxy implementing `llm-d-router`-shaped `PreRequest` (`E[T_llm]`) and `ResponseComplete` (`E[T_tool]`) hooks via `../../shared/go/tracelab`, plus `vLLM` KV offload gating and proactive `max_tokens=1` prewarm.
 3. **Shared Cross-Plane Orchestrator (`xplane`, `deploy/02-cpo.yaml`):** Topology 1 replay orchestrator coordinating Plane A `SuspendActor`/`ResumeActor` and Plane B `SessionControlAPI` archive/prefetch.
-4. **In-Actor Retry Hook (`actor-shim/cpo_retry_hook.py`):** Thin `httpx`/`aiohttp` transport wrapper inside unmodified coding harnesses that stamps deterministic `X-Agent-Call-Id` headers and replays transparently after mid-LLM suspend disconnects or `503 X-CPO-Suspended: true`.
+   - **Dual-controller nuance in AX mode (`CONTROLLER=ax`):** `session-router` uses AX `Task` / `Gateway` (`cpo-egress`) for session creation and idle suspension, while `xplane` calls Agent Substrate `SuspendActor`/`ResumeActor` directly underneath AX via `ateapi-http-bridge` on the Plane A mid-LLM hot path for sub-100 ms suspend/resume latency.
+4. **In-Actor Retry Hook (`actor-shim/cpo_retry_hook.py`, `actor-shim/sitecustomize.py`):** Thin `httpx`/`aiohttp` transport wrapper inside unmodified coding harnesses (`hermes` / `hermes-ax` and `opencode` / `opencode-ax`) that stamps deterministic `X-Agent-Call-Id` headers and replays transparently after mid-LLM suspend disconnects or `503 X-CPO-Suspended: true`.
 
 ![Single-Actor Mid-LLM Suspension, Replay, and Mid-Tool KV Offload Sequence](docs/images/mid_llm_suspend_sequence.png)
 
@@ -143,6 +180,8 @@ Remove the Part 2 cross-plane workloads (`router-predictor-proxy`, `cpo`, and `t
 ```bash
 make -C demos/cross-plane-always-on-agent teardown
 
-# To also tear down Part 1 base workloads (requires --frontend):
-./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --teardown
+# To also tear down Part 1 base workloads (requires --frontend; optional --controller):
+./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller <substrate|ax> --teardown
 ```
+
+If using `CONTROLLER=ax` with `--overlay-only` teardown while keeping Part 1 running, restore `session-router` to Part 1's `llmd-egress` Gateway (`kubectl -n "${NAMESPACE}" set env deployment/session-router AX_GATEWAY_NAME=llmd-egress`) and delete the `cpo-egress` Gateway (`ax delete gateway cpo-egress -a "${INTERACTIVE_ATESPACE}"`).

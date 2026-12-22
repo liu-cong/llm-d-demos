@@ -9,7 +9,8 @@
 # symmetric frontends (`adk-web`, `kagent`, `librechat`; no default).
 #
 # Supports `--base-dir <path>`, `--frontend adk-web|kagent|librechat`,
-# `--with-base`, `--overlay-only`, `--dry-run`, and `--teardown`.
+# `--controller substrate|ax`, `--with-base`, `--overlay-only`, `--dry-run`,
+# and `--teardown`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,16 +23,19 @@ source "${REPO_ROOT}/shared/deploy/lib.sh"
 BASE_DIR="${BASE_DIR:-${DEMO_DIR}/../always-on-sandboxed-agent}"
 BASE_DIR_EXPLICIT=0
 FRONTEND="${FRONTEND:-}"
+CONTROLLER="${CONTROLLER:-substrate}"
 WITH_BASE=0
 OVERLAY_ONLY=0
 MODE="apply"
 
 NAMESPACE="${NAMESPACE:-llm-d-agent-substrate}"
 LLMD_NAMESPACE="${LLMD_NAMESPACE:-llm-d-agent-substrate}"
-# Default upstream atespace and template (templates installed in agent-hermes-interactive: hermes, opencode).
+# Default upstream atespace and template (templates installed in agent-hermes-interactive:
+# hermes/opencode for substrate, hermes-ax/opencode-ax for ax).
 # Override INTERACTIVE_ATESPACE / ACTOR_TEMPLATE for another harness or custom template.
 INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
-ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-hermes}"
+USER_ACTOR_TEMPLATE="$(trim_ws "${ACTOR_TEMPLATE:-}")"
+USER_AX_GATEWAY_NAME="$(trim_ws "${AX_GATEWAY_NAME:-}")"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 
@@ -60,6 +64,9 @@ Options:
   --frontend <adk-web|kagent|librechat>
                                     Frontend passed to Part 1 base (required when Part 1 is
                                     invoked via --with-base or apply without --overlay-only)
+  --controller <substrate|ax>       Session router controller (default: substrate). In ax mode,
+                                    forwards --controller ax and wires AX_GATEWAY_NAME=cpo-egress
+                                    on session-router.
   --with-base                       Include Part 1 base manifests in --dry-run or --teardown
   --overlay-only                    In apply mode, skip Part 1 deploy (requires Part 1 running)
   --dry-run                         Render Kubernetes manifests to stdout without cluster access
@@ -104,6 +111,15 @@ while [[ $# -gt 0 ]]; do
       FRONTEND="$2"
       shift 2
       ;;
+    --controller)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --controller requires a value (substrate|ax)" >&2
+        usage >&2
+        exit 1
+      fi
+      CONTROLLER="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -126,6 +142,33 @@ elif [[ -n "$(trim_ws "${FRONTEND}")" ]]; then
   require_frontend "${FRONTEND}" usage
 fi
 
+CONTROLLER="$(trim_ws "${CONTROLLER}")"
+case "${CONTROLLER}" in
+  substrate)
+    ACTOR_TEMPLATE="${USER_ACTOR_TEMPLATE:-hermes}"
+    AX_GATEWAY_NAME="${USER_AX_GATEWAY_NAME}"
+    ;;
+  ax)
+    ACTOR_TEMPLATE="${USER_ACTOR_TEMPLATE:-hermes-ax}"
+    AX_GATEWAY_NAME="${USER_AX_GATEWAY_NAME:-cpo-egress}"
+    ;;
+  *)
+    echo "ERROR: unsupported CONTROLLER '${CONTROLLER}' (supported: substrate, ax)" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
+invoke_base_deploy() {
+  if [[ "${CONTROLLER}" == "ax" ]]; then
+    AX_GATEWAY_NAME="${AX_GATEWAY_NAME}" ACTOR_TEMPLATE="${ACTOR_TEMPLATE}" \
+      "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --controller "${CONTROLLER}" "$@"
+  else
+    ACTOR_TEMPLATE="${ACTOR_TEMPLATE}" \
+      "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --controller "${CONTROLLER}" "$@"
+  fi
+}
+
 require_base_deploy() {
   if [[ ! -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
     echo "ERROR: Part 1 base deploy script not found at '${BASE_DIR}/deploy/deploy.sh'." >&2
@@ -146,6 +189,7 @@ XPLANE_IMAGE="${XPLANE_IMAGE:-${CPO_IMAGE:-${IMAGE_REGISTRY}/xplane:v0.1.0}}"
 ATEAPI_HTTP_BRIDGE_IMAGE="${ATEAPI_HTTP_BRIDGE_IMAGE:-${IMAGE_REGISTRY}/ateapi-http-bridge:${IMAGE_TAG}}"
 
 export NAMESPACE LLMD_NAMESPACE INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
+export CONTROLLER AX_GATEWAY_NAME
 export IMAGE_REGISTRY IMAGE_REPO IMAGE_TAG
 export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE ATEAPI_HTTP_BRIDGE_IMAGE
 export UPSTREAM_LLMD_URL SESSION_CONTROL_URL WAKE_URL_TEMPLATE
@@ -160,7 +204,7 @@ MANIFESTS=(
 
 if [[ "${MODE}" == "dry-run" ]]; then
   if (( WITH_BASE == 1 )); then
-    "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --dry-run
+    invoke_base_deploy --dry-run
   fi
   for manifest in "${MANIFESTS[@]}"; do
     echo "---"
@@ -178,8 +222,8 @@ if [[ "${MODE}" == "teardown" ]]; then
   done
   kubectl -n "${NAMESPACE}" delete configmap tracelab-replay-dataset --ignore-not-found=true
   if (( WITH_BASE == 1 )); then
-    echo "==> Removing Part 1 base workloads from ${BASE_DIR}..."
-    "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --teardown
+    echo "==> Removing Part 1 base workloads from ${BASE_DIR} (controller=${CONTROLLER})..."
+    invoke_base_deploy --teardown
   fi
   exit 0
 fi
@@ -195,10 +239,15 @@ if (( OVERLAY_ONLY == 1 )); then
     echo "       Deploy Part 1 (${BASE_DIR}) first, or omit --overlay-only." >&2
     exit 1
   fi
+  if [[ "${CONTROLLER}" == "ax" ]]; then
+    echo "==> Wiring AX_GATEWAY_NAME=${AX_GATEWAY_NAME} on deployment/session-router in ${NAMESPACE}..."
+    kubectl -n "${NAMESPACE}" set env deployment/session-router "AX_GATEWAY_NAME=${AX_GATEWAY_NAME}"
+    kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
+  fi
 else
   require_base_deploy
-  echo "==> Deploying Part 1 base stack from ${BASE_DIR} (frontend=${FRONTEND})..."
-  "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}"
+  echo "==> Deploying Part 1 base stack from ${BASE_DIR} (frontend=${FRONTEND}, controller=${CONTROLLER})..."
+  invoke_base_deploy
 fi
 
 sync_tracelab_configmap "${NAMESPACE}" "${TRACELAB_DATASET_FILE}" kubectl
@@ -212,7 +261,11 @@ echo "==> Waiting for Part 2 cross-plane rollouts in ${NAMESPACE}..."
 kubectl -n "${NAMESPACE}" rollout status deployment/router-predictor-proxy --timeout=120s
 kubectl -n "${NAMESPACE}" rollout status deployment/cpo --timeout=120s
 
-echo "==> Cross-plane overlay deployed in ${NAMESPACE}:"
+echo "==> Cross-plane overlay deployed in ${NAMESPACE} (controller=${CONTROLLER}):"
 echo "    xplane CPO:            svc/cpo:8085 (data), svc/cpo:9090 (admin)"
 echo "    router-predictor-proxy: svc/router-predictor-proxy:8086"
 echo "    Grafana dashboard:     deploy/observability/grafana-cross-plane-dashboard.json"
+if [[ "${CONTROLLER}" == "ax" ]]; then
+  echo "    AX Gateway binding:    session-router AX_GATEWAY_NAME=${AX_GATEWAY_NAME}"
+  echo "    AX templates:          deploy/ax/gateway-cpo-egress.yaml.tmpl & deploy/ax/actor-template-cpo-ax.yaml.tmpl"
+fi

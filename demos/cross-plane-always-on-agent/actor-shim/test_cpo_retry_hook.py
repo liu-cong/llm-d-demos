@@ -761,3 +761,46 @@ def test_aiohttp_server_timeout_error_fails_hard() -> None:
 
     asyncio.run(_run())
     assert calls == 1
+
+
+def test_sitecustomize_activate_from_env_boundaries() -> None:
+    import sitecustomize
+
+    orig_send = httpx.Client.send
+    orig_async_send = httpx.AsyncClient.send
+    try:
+        assert sitecustomize.activate_from_env({}) is False
+        assert sitecustomize.activate_from_env({"CPO_RETRY_ENABLED": "false"}) is False
+        assert (
+            sitecustomize.activate_from_env(
+                {"CPO_RETRY_ENABLED": "true", "MODEL_BASE_URL": ""}
+            )
+            is False
+        )
+        with pytest.raises(ValueError):
+            sitecustomize.activate_from_env({"CPO_RETRY_ENABLED": "maybe"})
+
+        assert (
+            sitecustomize.activate_from_env(
+                {
+                    "CPO_RETRY_ENABLED": "true",
+                    "MODEL_BASE_URL": "http://cpo.llm-d-agent-substrate.svc.cluster.local:8085/v1",
+                }
+            )
+            is True
+        )
+        assert getattr(httpx.Client.send, "_cpo_retry_wrapped", False) is True
+        assert getattr(httpx.AsyncClient.send, "_cpo_retry_wrapped", False) is True
+        # Idempotent on repeated activation
+        assert (
+            sitecustomize.activate_from_env(
+                {
+                    "CPO_RETRY_ENABLED": "true",
+                    "MODEL_BASE_URL": "http://cpo.llm-d-agent-substrate.svc.cluster.local:8085/v1",
+                }
+            )
+            is True
+        )
+    finally:
+        httpx.Client.send = orig_send  # type: ignore[assignment]
+        httpx.AsyncClient.send = orig_async_send  # type: ignore[assignment]

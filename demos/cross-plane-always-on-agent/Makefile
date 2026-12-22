@@ -8,6 +8,7 @@ SHELL := /bin/bash
 PYTHON ?= python3
 UV ?= $(shell command -v uv 2>/dev/null || ([ -x "$(HOME)/.local/bin/uv" ] && echo "$(HOME)/.local/bin/uv"))
 BASE_DIR ?= ../always-on-sandboxed-agent
+CONTROLLER ?= substrate
 
 .PHONY: help verify deploy deploy-overlay teardown benchmark
 
@@ -23,17 +24,22 @@ help: ## Show available commands for this demo
 	@echo "  make verify          Run Go race tests, Python compile, manifest, JSON & SPDX checks"
 	@echo ""
 	@echo "Live Cluster Deployment & Capacity Benchmarks:"
-	@echo "  make deploy FRONTEND=adk-web|kagent|librechat  Deploy Part 1 ($(BASE_DIR)) + Part 2 overlay"
-	@echo "  make deploy-overlay  Deploy ONLY Part 2 overlay onto running Part 1 namespace"
+	@echo "  make deploy FRONTEND=adk-web|kagent|librechat [CONTROLLER=substrate|ax]"
+	@echo "                       Deploy Part 1 ($(BASE_DIR)) + Part 2 overlay"
+	@echo "  make deploy-overlay [CONTROLLER=substrate|ax]"
+	@echo "                       Deploy ONLY Part 2 overlay onto running Part 1 namespace"
 	@echo "  make benchmark       Run live fixed-capacity sweep (bench/run_live_gke_capacity_bench.py)"
-	@echo "  make teardown        Delete Part 2 cross-plane workloads from NAMESPACE"
-	@echo "                       (Full teardown: ./deploy/deploy.sh --with-base --frontend <fe> --teardown)"
+	@echo "  make teardown [CONTROLLER=substrate|ax]"
+	@echo "                       Delete Part 2 cross-plane workloads from NAMESPACE"
+	@echo "                       (Full teardown: ./deploy/deploy.sh --with-base --frontend <fe> --controller <ctrl> --teardown)"
+	@echo "  Defaults: BASE_DIR=$(BASE_DIR) CONTROLLER=$(CONTROLLER)"
 	@echo "=============================================================================="
 
 verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	@cd router-plugin && go test -race -count=1 ./...
 	@$(PYTHON) -m py_compile \
 	  actor-shim/cpo_retry_hook.py \
+	  actor-shim/sitecustomize.py \
 	  actor-shim/test_cpo_retry_hook.py \
 	  bench/run_live_gke_capacity_bench.py \
 	  bench/run_tracelab_ablation.py \
@@ -43,17 +49,35 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  bench/test_ablation.py
 	@bash -n deploy/deploy.sh
 	@./deploy/deploy.sh --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) == 5, f"expected 5 cross-plane K8s objects, got {len(docs)}"'
+	@./deploy/deploy.sh --controller ax --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) == 5, f"expected 5 cross-plane K8s objects in ax mode, got {len(docs)}"'
+	@if ./deploy/deploy.sh --controller invalid --dry-run >/dev/null 2>&1; then \
+	  echo "ERROR: expected deploy/deploy.sh --controller invalid --dry-run to fail fast" >&2; \
+	  exit 1; \
+	fi
 	@if FRONTEND= ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --with-base --dry-run >/dev/null 2>&1; then \
 	  echo "ERROR: expected deploy/deploy.sh --with-base --dry-run without --frontend to fail fast" >&2; \
 	  exit 1; \
 	fi
+	@if ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend adk-web --controller invalid --with-base --dry-run >/dev/null 2>&1; then \
+	  echo "ERROR: expected deploy/deploy.sh --with-base --controller invalid --dry-run to fail fast" >&2; \
+	  exit 1; \
+	fi
+	@$(PYTHON) -c 'import pathlib, yaml; gw = yaml.safe_load(pathlib.Path("deploy/ax/gateway-cpo-egress.yaml.tmpl").read_text(encoding="utf-8").replace("$${INTERACTIVE_ATESPACE}", "agent-hermes-interactive").replace("$${NAMESPACE}", "llm-d-agent-substrate")); assert gw["apiVersion"] == "ax.io/v1alpha1" and gw["kind"] == "Gateway" and gw["metadata"]["name"] == "cpo-egress", f"bad gateway: {gw}"; eg = gw["spec"]["egress"][0]["http"]; assert eg["hostnames"] == ["cpo.llm-d-agent-substrate.svc.cluster.local"] and eg["ports"]["numbers"] == [8085], f"bad egress: {eg}"'
+	@for pair in hermes:hermes-ax opencode:opencode-ax; do \
+	  wl="$${pair%%:*}"; tpl="$${pair#*:}"; \
+	  $(PYTHON) -c 'import pathlib, sys, yaml; wl, tpl = sys.argv[1], sys.argv[2]; rendered = pathlib.Path("deploy/ax/actor-template-cpo-ax.yaml.tmpl").read_text(encoding="utf-8").replace("$${INTERACTIVE_ATESPACE}", "agent-hermes-interactive").replace("$${ACTOR_TEMPLATE}", tpl).replace("$${HARNESS_WORKLOAD}", wl).replace("$${ACTOR_IMAGE}", f"example.com/{wl}@sha256:0000").replace("$${ACTOR_API_KEY}", "test-key").replace("$${NAMESPACE}", "llm-d-agent-substrate").replace("$${MODEL_NAME}", "Qwen/Qwen3-32B").replace("$${AX_RUNNER_VOLUME_IMAGE}", "example.com/ax-runner@sha256:0000").replace("$${CPO_SHIM_VOLUME_IMAGE}", "example.com/cpo-shim@sha256:0000"); assert "$${" not in rendered, f"unresolved vars in actor-template-cpo-ax for {tpl}"; doc = yaml.safe_load(rendered); assert doc["metadata"]["name"] == tpl and doc["workerSelector"]["matchLabels"]["workload"] == wl; c = doc["containers"][0]; assert c["command"] == ["/opt/ax/ax-runner"]; env = {e["name"]: e["value"] for e in c["env"]}; assert env["MODEL_BASE_URL"] == "http://cpo.llm-d-agent-substrate.svc.cluster.local:8085/v1" and env["CPO_RETRY_ENABLED"] == "true" and env["PYTHONPATH"] == "/opt/cpo-shim"; mounts = {m["name"]: m["mountPath"] for m in c["volumeMounts"]}; assert mounts.get("ax-runner") == "/opt/ax" and mounts.get("cpo-shim") == "/opt/cpo-shim"' "$$wl" "$$tpl"; \
+	done
+	@echo "OK: validated Part 2 AX Gateway (cpo-egress) and symmetric ActorTemplates (hermes-ax, opencode-ax)."
 	@if [ -x "$(BASE_DIR)/deploy/deploy.sh" ]; then \
-	  for fe in adk-web kagent librechat; do \
-	    ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$$fe" --with-base --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 11, f"expected >=11 stacked YAML docs, got {len(docs)}"'; \
+	  for ctrl in substrate ax; do \
+	    for fe in adk-web kagent librechat; do \
+	      ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$$fe" --controller "$$ctrl" --with-base --dry-run | $(PYTHON) -c 'import sys, yaml; ctrl, fe = sys.argv[1], sys.argv[2]; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; assert len(docs) >= 11, f"expected >=11 stacked YAML docs for {fe}/{ctrl}, got {len(docs)}"; names={(d.get("kind"), d.get("metadata",{}).get("name")) for d in docs}; assert ("Deployment","cpo") in names and ("Deployment","router-predictor-proxy") in names and ("Deployment","session-router") in names, f"missing deployments for {fe}/{ctrl}: {names}"; sr=[d for d in docs if d.get("kind")=="Deployment" and d.get("metadata",{}).get("name")=="session-router"][0]; env={e["name"]: e.get("value") for e in sr["spec"]["template"]["spec"]["containers"][0]["env"]}; assert env["CONTROLLER"] == ctrl, f"expected CONTROLLER={ctrl}, got {env}"; assert (ctrl != "ax") or (env["AX_GATEWAY_NAME"] == "cpo-egress" and env["ACTOR_PORT"] == "8080" and env["ACTOR_TEMPLATE"] == "hermes-ax" and env["ACTOR_TEMPLATES"] == "hermes-ax,opencode-ax"), f"unexpected ax session-router env: {env}"; assert (ctrl != "substrate") or (env["ACTOR_PORT"] == "80" and env["ACTOR_TEMPLATE"] == "hermes"), f"unexpected substrate session-router env: {env}"; assert (not (ctrl == "ax" and fe == "adk-web")) or ({e["name"]: e.get("value") for e in [d for d in docs if d.get("kind")=="Deployment" and d.get("metadata",{}).get("name")=="adk-web"][0]["spec"]["template"]["spec"]["containers"][0]["env"]}["ACTOR_MODEL"] == "hermes-ax"), "expected adk-web ACTOR_MODEL=hermes-ax"' "$$ctrl" "$$fe"; \
+	    done; \
 	  done; \
-	  echo "OK: verified stacked --with-base --dry-run across adk-web, kagent, and librechat."; \
+	  ACTOR_TEMPLATE=opencode-ax ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend adk-web --controller ax --with-base --dry-run | $(PYTHON) -c 'import sys, yaml; docs=[d for d in yaml.safe_load_all(sys.stdin) if d]; sr=[d for d in docs if d.get("kind")=="Deployment" and d.get("metadata",{}).get("name")=="session-router"][0]; env={e["name"]: e.get("value") for e in sr["spec"]["template"]["spec"]["containers"][0]["env"]}; assert env["CONTROLLER"] == "ax" and env["AX_GATEWAY_NAME"] == "cpo-egress" and env["ACTOR_TEMPLATE"] == "opencode-ax"; adk=[d for d in docs if d.get("kind")=="Deployment" and d.get("metadata",{}).get("name")=="adk-web"][0]; adk_env={e["name"]: e.get("value") for e in adk["spec"]["template"]["spec"]["containers"][0]["env"]}; assert adk_env["ACTOR_MODEL"] == "opencode-ax"'; \
+	  echo "OK: verified stacked --with-base --dry-run across substrate & ax controllers, all 3 frontends (adk-web, kagent, librechat), and symmetric opencode-ax override."; \
 	else \
-	  echo "INFO: Part 1 base not found at $(BASE_DIR); standalone Part 2 --dry-run validated (5 objects)."; \
+	  echo "INFO: Part 1 base not found at $(BASE_DIR); standalone Part 2 --dry-run validated (5 objects)." ; \
 	fi
 	@$(PYTHON) -c 'import json, pathlib; \
 	  targets=[pathlib.Path("deploy/observability/grafana-cross-plane-dashboard.json"), *sorted(pathlib.Path("bench/results").glob("*.json"))]; \
@@ -84,14 +108,14 @@ verify: ## Run offline Go tests, Python compile, manifest, JSON, and SPDX checks
 	  exit 1; \
 	fi
 
-deploy: ## Deploy Part 1 base (requires FRONTEND=adk-web|kagent|librechat) + Part 2 overlay
-	./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$(FRONTEND)"
+deploy: ## Deploy Part 1 base (requires FRONTEND=adk-web|kagent|librechat; optional CONTROLLER=substrate|ax) + Part 2 overlay
+	CONTROLLER="$(CONTROLLER)" ./deploy/deploy.sh --base-dir "$(BASE_DIR)" --frontend "$(FRONTEND)" --controller "$(CONTROLLER)"
 
-deploy-overlay: ## Deploy ONLY Part 2 cross-plane overlay onto a running Part 1 namespace
-	./deploy/deploy.sh --overlay-only
+deploy-overlay: ## Deploy ONLY Part 2 cross-plane overlay onto a running Part 1 namespace (optional CONTROLLER=substrate|ax)
+	CONTROLLER="$(CONTROLLER)" ./deploy/deploy.sh --overlay-only --controller "$(CONTROLLER)"
 
 teardown: ## Remove Part 2 cross-plane workloads from NAMESPACE (overlay only)
-	./deploy/deploy.sh --teardown
+	CONTROLLER="$(CONTROLLER)" ./deploy/deploy.sh --teardown --controller "$(CONTROLLER)"
 
 benchmark: ## Run live fixed-capacity concurrent-session benchmark (requires live cluster)
 	$(PYTHON) bench/run_live_gke_capacity_bench.py
