@@ -23,7 +23,8 @@ import (
 func main() {
 	var (
 		addr             = flag.String("addr", envOrDefault("INFER_GATEWAY_ADDR", ":8080"), "HTTP listen address")
-		directStreamURL  = flag.String("direct-stream-url", envOrDefault("DIRECT_STREAM_URL", "http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80"), "Upstream llm-d EPP / vLLM base URL for SSE streaming Frame-1 detection and KV prefetch")
+		directStreamURL  = flag.String("direct-stream-url", envOrDefault("DIRECT_STREAM_URL", "http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80"), "Upstream llm-d EPP or AI Model Gateway base URL for SSE streaming Frame-1 detection and KV prefetch")
+		upstreamAPIKey   = flag.String("upstream-api-key", envOrDefault("AI_GATEWAY_API_KEY", ""), "Optional default Bearer token forwarded to --direct-stream-url when incoming requests omit Authorization and apikey headers")
 		defaultModel     = flag.String("default-model", envOrDefault("DEFAULT_MODEL", "Qwen/Qwen3-32B"), "Default model name when omitted from request")
 		datasetPath      = flag.String("dataset-path", envOrDefault("DATASET_PATH", ""), "Optional TraceLab replay_sessions.jsonl[.gz] path for LLM wait estimation")
 		kvOffloadEnabled = flag.Bool("kv-offload-enabled", true, "Initial vLLM OffloadingConnector KV offload toggle (also controllable via POST /v1alpha/config)")
@@ -47,6 +48,7 @@ func main() {
 
 	srv, err := NewServer(Config{
 		DirectStreamURL:  *directStreamURL,
+		UpstreamAPIKey:   *upstreamAPIKey,
 		DefaultModel:     *defaultModel,
 		Estimator:        est,
 		KVOffloadEnabled: *kvOffloadEnabled,

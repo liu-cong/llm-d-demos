@@ -136,6 +136,9 @@ spec:
             - --dataset-path=/etc/tracelab/replay_sessions.jsonl.gz
             - --kv-offload-enabled=true
             - --request-timeout=180s
+          env:
+            - name: AI_GATEWAY_API_KEY
+              value: "${AI_GATEWAY_API_KEY}"
           ports:
             - name: http
               containerPort: 8080

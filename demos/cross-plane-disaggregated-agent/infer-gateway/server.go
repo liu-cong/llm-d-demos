@@ -30,6 +30,8 @@ const (
 	headerSessionID       = "X-Agent-Session-Id"
 	headerLegacySessionID = "X-Session-Id"
 	headerHermesSessionID = "X-Hermes-Session-Id"
+	headerAuthorization   = "Authorization"
+	headerAPIKey          = "apikey"
 	headerInferenceObj    = "x-llm-d-inference-objective"
 	headerCPOKVPrefetch   = "X-CPO-KV-Prefetch"
 	headerLLMWaitEstimate = "X-LLM-Wait-Estimate-Ms"
@@ -39,6 +41,7 @@ const (
 // Config configures the Topology 2 Inference Gateway Adapter.
 type Config struct {
 	DirectStreamURL  string
+	UpstreamAPIKey   string
 	DefaultModel     string
 	Estimator        *tracelab.Estimator
 	KVOffloadEnabled bool
@@ -111,11 +114,17 @@ type cachedSessionPrefix struct {
 	UpdatedAt time.Time
 }
 
+type authHeaders struct {
+	Authorization string
+	APIKey        string
+}
+
 // Server implements the Topology 2 Inference Gateway Adapter supporting direct
 // SSE Streaming + Frame-1 Early Notification to llm-d EPP / vLLM, plus Plane B
 // vLLM OffloadingConnector KV archive/prefetch.
 type Server struct {
 	directStreamURL string
+	upstreamAPIKey  string
 	defaultModel    string
 	estimator       *tracelab.Estimator
 	maxBodyBytes    int64
@@ -157,6 +166,10 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if err := validateHTTPURL(streamURL); err != nil {
 		return nil, fmt.Errorf("infer-gateway: direct-stream-url: %w", err)
+	}
+	if u, err := url.Parse(streamURL); err == nil && strings.TrimRight(u.Path, "/") == "/v1" {
+		u.Path = ""
+		streamURL = strings.TrimRight(u.String(), "/")
 	}
 
 	defModel := strings.TrimSpace(cfg.DefaultModel)
@@ -202,6 +215,7 @@ func NewServer(cfg Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		directStreamURL: streamURL,
+		upstreamAPIKey:  strings.TrimSpace(cfg.UpstreamAPIKey),
 		defaultModel:    defModel,
 		estimator:       est,
 		maxBodyBytes:    maxBody,
@@ -399,6 +413,7 @@ func (s *Server) syncDirectChatCompletion(w http.ResponseWriter, r *http.Request
 	upReq.Header.Set(headerLegacySessionID, sessionID)
 	upReq.Header.Set(headerHermesSessionID, sessionID)
 	upReq.Header.Set(headerInferenceObj, "premium-traffic")
+	s.applyUpstreamAuthHeaders(upReq.Header, extractAuthHeaders(r))
 
 	upResp, err := s.streamClient.Do(upReq)
 	if err != nil {
@@ -532,6 +547,7 @@ func (s *Server) handleBackgroundInfer(w http.ResponseWriter, r *http.Request) {
 	curDepth := int(s.inFlight.Load())
 	est := s.estimator.PredictLLM(inTok, prefTok, appTok, outTok, curDepth)
 
+	auth := extractAuthHeaders(r)
 	depth := s.inFlight.Add(1)
 	updatePeak(&s.peakQueueDepth, depth)
 
@@ -540,7 +556,7 @@ func (s *Server) handleBackgroundInfer(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer s.wg.Done()
 		defer s.inFlight.Add(-1)
-		s.executeDirectStream(req, preparedPayload)
+		s.executeDirectStream(req, preparedPayload, auth)
 	}()
 
 	w.Header().Set(headerLLMWaitEstimate, fmt.Sprintf("%.2f", est.EstimatedMs))
@@ -732,6 +748,7 @@ func (s *Server) handleKVPrefetch(w http.ResponseWriter, r *http.Request, sessio
 	upReq.Header.Set(headerHermesSessionID, sid)
 	upReq.Header.Set(headerCPOKVPrefetch, "true")
 	upReq.Header.Set(headerInferenceObj, "premium-traffic")
+	s.applyUpstreamAuthHeaders(upReq.Header, extractAuthHeaders(r))
 
 	upResp, err := s.httpClient.Do(upReq)
 	if err != nil {
@@ -949,6 +966,28 @@ func firstHeader(r *http.Request, names ...string) string {
 		}
 	}
 	return ""
+}
+
+func extractAuthHeaders(r *http.Request) authHeaders {
+	if r == nil {
+		return authHeaders{}
+	}
+	return authHeaders{
+		Authorization: strings.TrimSpace(r.Header.Get(headerAuthorization)),
+		APIKey:        strings.TrimSpace(r.Header.Get(headerAPIKey)),
+	}
+}
+
+func (s *Server) applyUpstreamAuthHeaders(dst http.Header, auth authHeaders) {
+	if auth.Authorization != "" {
+		dst.Set(headerAuthorization, auth.Authorization)
+	}
+	if auth.APIKey != "" {
+		dst.Set(headerAPIKey, auth.APIKey)
+	}
+	if auth.Authorization == "" && auth.APIKey == "" && s.upstreamAPIKey != "" {
+		dst.Set(headerAuthorization, "Bearer "+s.upstreamAPIKey)
+	}
 }
 
 func updatePeak(peak *atomic.Int64, val int64) {

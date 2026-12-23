@@ -15,8 +15,11 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
   - **`O2` (SSE Frame-1 Pre-Warm):** `infer-gateway` streams `llm-d` SSE chunks and fires `/v1/callbacks/frame1` on the first `delta.tool_calls` token so `xplane` overlaps stateful actor wake with the decode tail.
   - **`O3` (Stateless Tool Pod Pool, `topo2-stateless-pool`):** Routes stateless tools (`WebSearch`, `WebFetch`, `TodoWrite`, `AskUserQuestion`, `update_plan`) directly to lightweight Kubernetes pods (`exec-actor --mode=stateless`) with zero gVisor wake.
   - **`O4` (Mid-Tool KV Archive & Proactive Prefetch):** On `202 Accepted` with `X-Tool-Wait-Estimate-Ms >= 1500`, `xplane` drives `POST /v1alpha/sessions/{id}/archive` and proactive `max_tokens=1` `prefetch` calls through `infer-gateway` to `vLLM`.
+  - **Optional Symmetric AI Model Gateway (`--ai-gateway none|kong|litellm`):** Pass `--ai-gateway kong` or `--ai-gateway litellm` (with optional `--deploy-ai-gateway` and `AI_GATEWAY_API_KEY`) to point `infer-gateway`'s `--direct-stream-url` at Kong AI Gateway (`:80`) or LiteLLM Proxy (`:4000`) in front of `agent-substrate-epp` (`xplane -> infer-gateway -> AI Gateway -> agent-substrate-epp`). `infer-gateway` forwards `Authorization` and `apikey` headers alongside `X-Session-Id` on synchronous completions, async SSE streams, and `O4` KV prefetch requests so Kong `key-auth`/`bearer-to-apikey` and LiteLLM virtual keys work end-to-end (see [`../../shared/docs/ai-gateway-guide.md`](../../shared/docs/ai-gateway-guide.md)).
 - **Upstream guides & repos:**
   - [Shared Upstream Prerequisites](../../shared/docs/upstream-prerequisites.md)
+  - [Shared AI Model Gateway Integration Guide (`Kong` & `LiteLLM`)](../../shared/docs/ai-gateway-guide.md)
+  - [Kong AI Gateway + `llm-d` Integration Guide](https://llm-d.ai/docs/operations/integrations/kong) & [LiteLLM Proxy + `llm-d` Integration Guide](https://llm-d.ai/docs/operations/integrations/litellm)
   - [Agent Substrate (`llm-d`)](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
   - [Agent Substrate Core (`agent-substrate/substrate`)](https://github.com/agent-substrate/substrate), [GKE Substrate (`ai-on-gke/substrate-gke`)](https://github.com/ai-on-gke/substrate-gke), & [Agent Substrate Environment (`agent-substrate/env`)](https://github.com/agent-substrate/env)
   - [Predicted Latency Routing](https://github.com/llm-d/llm-d/tree/main/guides/predicted-latency-routing), [Precise Prefix Cache Routing](https://github.com/llm-d/llm-d/tree/main/guides/precise-prefix-cache-routing), & [Tiered Prefix Cache](https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache)
@@ -29,14 +32,17 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
 | `../disaggregated-coding-agent/` | Reused Part 1 base (`adk-web`, `kagent`, `librechat` frontends and `${NAMESPACE}`), invoked with `--frontend` | Part 1 base (reused) |
 | `exec-actor/` | Go HTTP tool server (`--mode=actor` inside gVisor sandboxes and `--mode=stateless` for `O3`) + repo-root `Dockerfile` | Part 2 overlay |
 | `tool-executor/` | Async Go tool executor dispatching stateful calls over SPIFFE mTLS (`atenet-router`), `O3` stateless bypass, and `O1` bridge suspend | Part 2 overlay |
-| `infer-gateway/` | Go inference adapter for `/v1/chat/completions`, async `/v1/inference/background`, `O2` Frame-1 callbacks, and `O4` KV prefetch | Part 2 overlay |
+| `infer-gateway/` | Go inference adapter for `/v1/chat/completions`, async `/v1/inference/background`, `O2` Frame-1 callbacks, `O4` KV prefetch, and `Authorization`/`apikey` forwarding to optional AI Model Gateways | Part 2 overlay |
 | `deploy/00-pools-and-bench-driver.yaml` | Fixed 4-slot `topo2-gvisor-pool` (`workload: ${ATESPACE}`), `topo2-stateless-pool`, and SPIFFE mTLS `bench-driver` | Part 2 overlay |
 | `deploy/01-xplane-o1-o4-overlay.yaml` | `infer-gateway`, `tool-executor`, `xplane` (`ateapi-http-bridge` + `xplane`), and `ConfigMap/xplane-o1-o4-arms` | Part 2 overlay |
-| `deploy/deploy.sh` | Unified deploy/dry-run/teardown CLI (`--base-dir`, `--frontend`, `--with-base`, `--overlay-only`, `--patch-atenet-router`) | Part 2 overlay |
+| `deploy/deploy.sh` | Unified deploy/dry-run/teardown CLI (`--base-dir`, `--frontend`, `--ai-gateway`, `--ai-gateway-namespace`, `--deploy-ai-gateway`, `--with-base`, `--overlay-only`, `--patch-atenet-router`) | Part 2 overlay |
 | `bench/`, `docs/images/` | 12-cell GKE benchmark runner, `bench/Dockerfile` (`topo2-bench-driver`), `unittest` suite, measured JSON (`bench/results/`), chart generator, and PNGs (`docs/images/`) | Benchmarks & docs |
 | `data/replay_sessions.jsonl` | Sanitized sample TraceLab v0.0.2 replay corpus mounted into `ConfigMap/tracelab-replay-dataset` by default | Part 2 overlay |
-| `../../shared/deploy/lib.sh` | Shared `require_frontend`, `normalize_image_registry`, `render_template`, and `sync_tracelab_configmap` helpers | Shared (`../../shared/`) |
+| `../../shared/deploy/lib.sh` | Shared `require_frontend`, `normalize_image_registry`, `render_template`, `sync_tracelab_configmap`, and AI gateway (`validate_ai_gateway`, `ai_gateway_upstream_url`, `deploy_ai_gateway`, `teardown_ai_gateway`) helpers | Shared (`../../shared/`) |
+| `../../shared/ai-gateway/kong/` | Shared Kong AI Gateway (`kong/ingress v0.24.0`) Gateway API, `ai-proxy`, `bearer-to-apikey`, `key-auth`, and `rate-limiting` manifests | Shared (`../../shared/`) |
+| `../../shared/ai-gateway/litellm/` | Shared LiteLLM Proxy (`litellm-helm 1.94.1`) values with header forwarding plus PostgreSQL `16` and Redis `7.4-alpine` manifests | Shared (`../../shared/`) |
 | `../../shared/go/tracelab/` | Shared TraceLab v0.0.2 JSONL loader, analytical LLM model, tool classifier, and quantile estimator | Shared (`../../shared/`) |
+| `../../shared/docs/ai-gateway-guide.md` | Symmetric Kong AI Gateway and LiteLLM Proxy integration guide in front of `llm-d` | Shared (`../../shared/`) |
 | `../../shared/docs/upstream-prerequisites.md` | Canonical upstream `llm-d`, `substrate`, `substrate-gke`, and `ate-env` setup guide | Shared (`../../shared/`) |
 
 ## Live Cluster Deployment & Reference Environment
@@ -79,17 +85,26 @@ Cross-plane optimization services (`infer-gateway/`, `tool-executor/`, `exec-act
 ### Deploy Overlay & Run Benchmark
 
 ```bash
-# Preview Part 2 manifests offline (no --frontend needed for standalone)
+# Preview Part 2 manifests offline (direct or via Kong/LiteLLM; no --frontend needed for standalone)
 ./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --dry-run
+./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --ai-gateway kong --dry-run
+./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --ai-gateway litellm --dry-run
 
 # Preview stacked Part 1 + Part 2 manifests offline (explicit --frontend required)
 ./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --with-base --frontend adk-web --dry-run
+./demos/cross-plane-disaggregated-agent/deploy/deploy.sh --with-base --frontend adk-web --ai-gateway kong --dry-run
 
 # Deploy Part 1 base + Part 2 Go services, O1-O4 overlay, pools & bench-driver
 make -C demos/cross-plane-disaggregated-agent deploy FRONTEND=adk-web
 
 # Or deploy Part 2 overlay standalone (no Part 1 base or FRONTEND required)
 make -C demos/cross-plane-disaggregated-agent deploy-overlay
+
+# Optional: route xplane -> infer-gateway -> Kong or LiteLLM -> agent-substrate-epp
+# export AI_GATEWAY_API_KEY="$(openssl rand -hex 24)"
+# make -C demos/cross-plane-disaggregated-agent deploy-overlay AI_GATEWAY=kong DEPLOY_AI_GATEWAY=true
+# export LITELLM_DB_PASSWORD="$(openssl rand -hex 24)"
+# make -C demos/cross-plane-disaggregated-agent deploy FRONTEND=adk-web AI_GATEWAY=litellm DEPLOY_AI_GATEWAY=true
 
 # Run the live 12-cell fixed-capacity benchmark inside bench-driver
 # Option A: via Makefile (copies kubectl-ate and run_live_gke_topo2_bench.py into bench-driver and runs via kubectl exec)

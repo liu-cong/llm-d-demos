@@ -279,3 +279,166 @@ func TestInferGatewaySyncChatCompletionsAndModels(t *testing.T) {
 		t.Fatalf("unexpected streaming chat response %d: %s", sRec.Code, sRec.Body.String())
 	}
 }
+
+func TestInferGatewayForwardsAuthHeadersToUpstream(t *testing.T) {
+	type captured struct {
+		path      string
+		auth      string
+		apiKey    string
+		sessionID string
+		prefetch  string
+	}
+	seenCh := make(chan captured, 8)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenCh <- captured{
+			path:      r.URL.Path,
+			auth:      r.Header.Get(headerAuthorization),
+			apiKey:    r.Header.Get(headerAPIKey),
+			sessionID: r.Header.Get(headerLegacySessionID),
+			prefetch:  r.Header.Get(headerCPOKVPrefetch),
+		}
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher := w.(http.Flusher)
+			fmt.Fprint(w, "data: {\"id\":\"cmpl-auth\",\"model\":\"Qwen/Qwen3-32B\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"auth-ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+			flusher.Flush()
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":    "cmpl-auth-sync",
+			"model": "Qwen/Qwen3-32B",
+			"choices": []map[string]any{
+				{"index": 0, "message": map[string]any{"role": "assistant", "content": "auth-sync-ok"}, "finish_reason": "stop"},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	cbCh := make(chan ResultMessage, 2)
+	cbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var res ResultMessage
+		if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		cbCh <- res
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cbSrv.Close()
+
+	// Pass upstream.URL + "/v1" to also verify trailing /v1 normalization avoids /v1/v1.
+	srv, err := NewServer(Config{
+		DirectStreamURL: upstream.URL + "/v1",
+		UpstreamAPIKey:  "default-gw-token",
+		DefaultModel:    "Qwen/Qwen3-32B",
+		RequestTimeout:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Sync /v1/chat/completions forwards explicit Authorization + apikey + X-Session-Id.
+	syncReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"hi"}]}`))
+	syncReq.Header.Set(headerLegacySessionID, "sess-auth-1")
+	syncReq.Header.Set(headerAuthorization, "Bearer tenant-bearer-key")
+	syncReq.Header.Set(headerAPIKey, "kong-direct-key")
+	syncRec := httptest.NewRecorder()
+	srv.ServeHTTP(syncRec, syncReq)
+	if syncRec.Code != http.StatusOK {
+		t.Fatalf("sync chat status = %d, body = %s", syncRec.Code, syncRec.Body.String())
+	}
+	got := <-seenCh
+	if got.path != "/v1/chat/completions" || got.auth != "Bearer tenant-bearer-key" || got.apiKey != "kong-direct-key" || got.sessionID != "sess-auth-1" {
+		t.Fatalf("sync upstream headers mismatch: %+v", got)
+	}
+
+	// 2. Async /v1/inference/background forwards Authorization + apikey to SSE upstream (stream.go).
+	bgPayload, _ := json.Marshal(AsyncInferRequest{
+		RequestID:   "req-auth-bg-1",
+		SessionID:   "sess-auth-bg-1",
+		TurnIndex:   0,
+		Model:       "Qwen/Qwen3-32B",
+		CallbackURL: cbSrv.URL + "/infer",
+		Payload:     json.RawMessage(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"stream auth"}]}`),
+	})
+	bgReq := httptest.NewRequest(http.MethodPost, "/v1/inference/background", bytes.NewReader(bgPayload))
+	bgReq.Header.Set(headerAuthorization, "Bearer bg-virtual-key")
+	bgReq.Header.Set(headerAPIKey, "bg-kong-key")
+	bgRec := httptest.NewRecorder()
+	srv.ServeHTTP(bgRec, bgReq)
+	if bgRec.Code != http.StatusAccepted {
+		t.Fatalf("background infer status = %d, body = %s", bgRec.Code, bgRec.Body.String())
+	}
+	select {
+	case res := <-cbCh:
+		if res.StatusCode != http.StatusOK || !strings.Contains(res.Payload, "auth-ok") {
+			t.Fatalf("unexpected background result: %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for background infer callback")
+	}
+	got = <-seenCh
+	if got.path != "/v1/chat/completions" || got.auth != "Bearer bg-virtual-key" || got.apiKey != "bg-kong-key" || got.sessionID != "sess-auth-bg-1" {
+		t.Fatalf("background upstream headers mismatch: %+v", got)
+	}
+
+	// 3. KV prefetch forwards incoming apikey when provided without overwriting it with default.
+	preReq := httptest.NewRequest(http.MethodPost, "/v1alpha/sessions/sess-auth-1/prefetch", bytes.NewBufferString(`{}`))
+	preReq.Header.Set(headerAPIKey, "prefetch-kong-key")
+	preRec := httptest.NewRecorder()
+	srv.ServeHTTP(preRec, preReq)
+	if preRec.Code != http.StatusOK {
+		t.Fatalf("prefetch status = %d, body = %s", preRec.Code, preRec.Body.String())
+	}
+	got = <-seenCh
+	if got.path != "/v1/chat/completions" || got.auth != "" || got.apiKey != "prefetch-kong-key" || got.prefetch != "true" {
+		t.Fatalf("prefetch explicit apikey mismatch: %+v", got)
+	}
+
+	// 4. KV prefetch without incoming auth uses configured UpstreamAPIKey as Bearer token.
+	preDefaultReq := httptest.NewRequest(http.MethodPost, "/v1alpha/sessions/sess-auth-1/prefetch", bytes.NewBufferString(`{}`))
+	preDefaultRec := httptest.NewRecorder()
+	srv.ServeHTTP(preDefaultRec, preDefaultReq)
+	if preDefaultRec.Code != http.StatusOK {
+		t.Fatalf("prefetch default auth status = %d, body = %s", preDefaultRec.Code, preDefaultRec.Body.String())
+	}
+	got = <-seenCh
+	if got.auth != "Bearer default-gw-token" || got.apiKey != "" || got.prefetch != "true" {
+		t.Fatalf("prefetch default upstream auth mismatch: %+v", got)
+	}
+
+	// 5. Server without UpstreamAPIKey sends zero auth headers when client omits them.
+	noAuthSrv, err := NewServer(Config{
+		DirectStreamURL: upstream.URL,
+		DefaultModel:    "Qwen/Qwen3-32B",
+		RequestTimeout:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewServer(noAuth): %v", err)
+	}
+	defer noAuthSrv.Close()
+	plainReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"Qwen/Qwen3-32B","messages":[{"role":"user","content":"plain"}]}`))
+	plainRec := httptest.NewRecorder()
+	noAuthSrv.ServeHTTP(plainRec, plainReq)
+	if plainRec.Code != http.StatusOK {
+		t.Fatalf("plain sync status = %d", plainRec.Code)
+	}
+	got = <-seenCh
+	if got.auth != "" || got.apiKey != "" {
+		t.Fatalf("expected empty auth headers when unconfigured, got: %+v", got)
+	}
+}

@@ -144,7 +144,9 @@
           "https://github.com/llm-d/llm-d/tree/main/guides/tiered-prefix-cache",
           "https://github.com/agent-substrate/substrate",
           "https://github.com/ai-on-gke/substrate-gke",
-          "https://github.com/agent-substrate/env"
+          "https://github.com/agent-substrate/env",
+          "https://llm-d.ai/docs/operations/integrations/kong",
+          "https://llm-d.ai/docs/operations/integrations/litellm"
         ]
       },
       "maintainers": [

@@ -12,6 +12,9 @@
 # Supports:
 #   --base-dir <path>                      Path to Part 1 base demo (default: ../disaggregated-coding-agent)
 #   --frontend <adk-web|kagent|librechat>  Frontend passed to Part 1 base (required when base is invoked; no default)
+#   --ai-gateway <none|kong|litellm>       Optional AI Model Gateway in front of llm-d (default: none)
+#   --ai-gateway-namespace <ns>            Namespace for Kong or LiteLLM (default: ai-gateway)
+#   --deploy-ai-gateway                    Also install/render/teardown the selected AI Model Gateway
 #   --with-base                            In --dry-run / --teardown, also render or tear down Part 1 base
 #   --overlay-only                         Deploy Part 2 overlay without invoking Part 1 base deploy
 #   --skip-build                           Skip building/pushing Go container images
@@ -35,6 +38,9 @@ Usage: deploy/deploy.sh [options]
 Options:
   --base-dir <path>                      Path to Part 1 base demo (default: ../disaggregated-coding-agent)
   --frontend <adk-web|kagent|librechat>  Frontend for Part 1 base (required when Part 1 base is invoked; no default)
+  --ai-gateway <none|kong|litellm>       Optional AI Model Gateway in front of llm-d (default: none)
+  --ai-gateway-namespace <ns>            Namespace for Kong or LiteLLM (default: ai-gateway)
+  --deploy-ai-gateway                    Also install/render/teardown the selected AI Model Gateway
   --with-base                            In --dry-run or --teardown, also include Part 1 base (requires --frontend)
   --overlay-only                         Deploy Part 2 services/overlay only without invoking Part 1 base
   --skip-build                           Skip building/pushing Part 2 Go container images
@@ -53,7 +59,13 @@ ACTOR_TEMPLATE="${ACTOR_TEMPLATE:-topo2-exec-actor}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 FRONTEND="${FRONTEND:-}"
 
-EPP_URL="${EPP_URL:-http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80}"
+LLMD_NAMESPACE="${LLMD_NAMESPACE:-llm-d-agent-substrate}"
+AI_GATEWAY="${AI_GATEWAY:-none}"
+AI_GATEWAY_NAMESPACE="${AI_GATEWAY_NAMESPACE:-ai-gateway}"
+DEPLOY_AI_GATEWAY="${DEPLOY_AI_GATEWAY:-false}"
+AI_GATEWAY_API_KEY="$(trim_ws "${AI_GATEWAY_API_KEY:-}")"
+
+EPP_URL="${EPP_URL:-}"
 ATE_API_ENDPOINT="${ATE_API_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
 
@@ -105,6 +117,28 @@ while [[ $# -gt 0 ]]; do
       PATCH_ATENET_ROUTER="true"
       shift
       ;;
+    --deploy-ai-gateway)
+      DEPLOY_AI_GATEWAY="true"
+      shift
+      ;;
+    --ai-gateway)
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
+        echo "ERROR: --ai-gateway requires a value (none|kong|litellm)" >&2
+        usage >&2
+        exit 1
+      fi
+      AI_GATEWAY="$2"
+      shift 2
+      ;;
+    --ai-gateway-namespace)
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
+        echo "ERROR: --ai-gateway-namespace requires a non-empty namespace" >&2
+        usage >&2
+        exit 1
+      fi
+      AI_GATEWAY_NAMESPACE="$2"
+      shift 2
+      ;;
     --base-dir)
       if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
         echo "ERROR: --base-dir requires a path" >&2
@@ -135,10 +169,40 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "$(trim_ws "${DEPLOY_AI_GATEWAY}")" in
+  true|1|yes)
+    DEPLOY_AI_GATEWAY="true"
+    ;;
+  ""|false|0|no)
+    DEPLOY_AI_GATEWAY="false"
+    ;;
+  *)
+    echo "ERROR: invalid DEPLOY_AI_GATEWAY '${DEPLOY_AI_GATEWAY}' (expected true|false)" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
 if [[ "${WITH_BASE}" == "true" && "${OVERLAY_ONLY}" == "true" ]]; then
   echo "ERROR: --with-base and --overlay-only cannot be combined" >&2
   usage >&2
   exit 1
+fi
+
+validate_ai_gateway "${AI_GATEWAY}" usage
+
+if [[ "${DEPLOY_AI_GATEWAY}" == "true" && "${AI_GATEWAY}" == "none" ]]; then
+  echo "ERROR: --deploy-ai-gateway requires --ai-gateway <kong|litellm>" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ "${AI_GATEWAY}" != "none" || -z "$(trim_ws "${EPP_URL}")" ]]; then
+  EPP_V1_URL="$(ai_gateway_upstream_url "${AI_GATEWAY}" "${AI_GATEWAY_NAMESPACE}" "${LLMD_NAMESPACE}")"
+  EPP_URL="${EPP_V1_URL%/v1}"
+else
+  EPP_URL="${EPP_URL%/}"
+  EPP_URL="${EPP_URL%/v1}"
 fi
 
 NEEDS_BASE="false"
@@ -155,10 +219,11 @@ elif [[ -n "$(trim_ws "${FRONTEND}")" ]]; then
 fi
 
 export NAMESPACE ADK_NAMESPACE ATESPACE ACTOR_TEMPLATE MODEL_NAME
+export LLMD_NAMESPACE AI_GATEWAY AI_GATEWAY_NAMESPACE AI_GATEWAY_API_KEY
 export EPP_URL ATE_API_ENDPOINT ATENET_ADDR
 export EXEC_ACTOR_IMAGE TOOL_EXECUTOR_IMAGE INFER_GATEWAY_IMAGE XPLANE_IMAGE ATEAPI_BRIDGE_IMAGE BENCH_DRIVER_IMAGE ATEWORKER_GVISOR_IMAGE
 
-VARS='${NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_BRIDGE_IMAGE} ${BENCH_DRIVER_IMAGE} ${ATEWORKER_GVISOR_IMAGE}'
+VARS='${NAMESPACE} ${ATESPACE} ${ACTOR_TEMPLATE} ${MODEL_NAME} ${EPP_URL} ${AI_GATEWAY_API_KEY} ${ATE_API_ENDPOINT} ${ATENET_ADDR} ${EXEC_ACTOR_IMAGE} ${TOOL_EXECUTOR_IMAGE} ${INFER_GATEWAY_IMAGE} ${XPLANE_IMAGE} ${ATEAPI_BRIDGE_IMAGE} ${BENCH_DRIVER_IMAGE} ${ATEWORKER_GVISOR_IMAGE}'
 
 DELTA_MANIFESTS=(
   "${SCRIPT_DIR}/00-pools-and-bench-driver.yaml"
@@ -166,11 +231,25 @@ DELTA_MANIFESTS=(
 )
 
 invoke_base() {
-  # Never export Part 2's ATESPACE into Part 1's deploy script.
-  env -u ATESPACE "${BASE_DIR}/deploy/deploy.sh" "$@"
+  # Never export Part 2's ATESPACE or DEPLOY_AI_GATEWAY into Part 1's deploy script
+  # (Part 2 deploys/renders/tears down the AI gateway once at the outer level).
+  env -u ATESPACE DEPLOY_AI_GATEWAY=false "${BASE_DIR}/deploy/deploy.sh" \
+    --ai-gateway "${AI_GATEWAY}" \
+    --ai-gateway-namespace "${AI_GATEWAY_NAMESPACE}" \
+    "$@"
 }
 
 if [[ "${MODE}" == "dry-run" ]]; then
+  if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+    printf '%s\n' "---" "# Rendered: shared/ai-gateway/${AI_GATEWAY}"
+    deploy_ai_gateway \
+      --gateway "${AI_GATEWAY}" \
+      --namespace "${AI_GATEWAY_NAMESPACE}" \
+      --llmd-namespace "${LLMD_NAMESPACE}" \
+      --model "${MODEL_NAME}" \
+      --api-key "${AI_GATEWAY_API_KEY:-topo2-local-key}" \
+      --dry-run
+  fi
   if [[ "${WITH_BASE}" == "true" ]]; then
     if [[ ! -x "${BASE_DIR}/deploy/deploy.sh" ]]; then
       echo "ERROR: --with-base requested but base script not found at ${BASE_DIR}/deploy/deploy.sh" >&2
@@ -204,7 +283,29 @@ if [[ "${MODE}" == "teardown" ]]; then
     fi
     invoke_base --frontend "${FRONTEND}" --teardown
   fi
+  if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+    teardown_ai_gateway \
+      --gateway "${AI_GATEWAY}" \
+      --namespace "${AI_GATEWAY_NAMESPACE}" \
+      --llmd-namespace "${LLMD_NAMESPACE}" \
+      --model "${MODEL_NAME}" \
+      --kube-context "${KUBE_CONTEXT}"
+  fi
   exit 0
+fi
+
+if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+  echo "==> Deploying AI Model Gateway (${AI_GATEWAY}) in namespace ${AI_GATEWAY_NAMESPACE}..."
+  deploy_ai_gateway \
+    --gateway "${AI_GATEWAY}" \
+    --namespace "${AI_GATEWAY_NAMESPACE}" \
+    --llmd-namespace "${LLMD_NAMESPACE}" \
+    --model "${MODEL_NAME}" \
+    --api-key "${AI_GATEWAY_API_KEY}" \
+    --db-password "${LITELLM_DB_PASSWORD:-}" \
+    --kube-context "${KUBE_CONTEXT}"
+elif [[ "${AI_GATEWAY}" != "none" && -z "${AI_GATEWAY_API_KEY}" ]]; then
+  echo "WARNING: --ai-gateway ${AI_GATEWAY} selected without AI_GATEWAY_API_KEY; ensure callers send Authorization/apikey headers or export AI_GATEWAY_API_KEY." >&2
 fi
 
 if [[ "${SKIP_BUILD}" != "true" ]]; then

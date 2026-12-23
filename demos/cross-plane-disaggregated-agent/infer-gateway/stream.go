@@ -64,7 +64,7 @@ type sseChunk struct {
 // detects the real Frame-1 delta.tool_calls chunk as soon as Qwen3-32B emits
 // it, POSTs Frame1Notification to req.Frame1CallbackURL immediately, and posts
 // the reassembled ResultMessage to req.CallbackURL when [DONE] arrives.
-func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []byte) {
+func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []byte, auth authHeaders) {
 	ctx, cancel := context.WithTimeout(s.ctx, s.requestTimeout)
 	defer cancel()
 
@@ -103,6 +103,7 @@ func (s *Server) executeDirectStream(req AsyncInferRequest, preparedPayload []by
 	httpReq.Header.Set(headerLegacySessionID, req.SessionID)
 	httpReq.Header.Set(headerHermesSessionID, req.SessionID)
 	httpReq.Header.Set(headerInferenceObj, "premium-traffic")
+	s.applyUpstreamAuthHeaders(httpReq.Header, auth)
 
 	resp, err := s.streamClient.Do(httpReq)
 	if err != nil {
