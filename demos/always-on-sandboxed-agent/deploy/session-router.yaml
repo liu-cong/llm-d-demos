@@ -1,21 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Cloud-Hosted Always-On Sandboxed Agent: Shared Headless Session Router
 #
-# Components:
-#   1. `session-router` (:8090): Headless OpenAI-compatible router mapping
-#      frontend sessions (`X-Session-Id`) + model selection (ActorTemplate)
-#      to Agent Substrate actors over SPIFFE mTLS, with automatic idle suspend.
+# Supports both `CONTROLLER=substrate` (default) and `CONTROLLER=ax`
+# (`google/ax` Task + Gateway lifecycle) via environment parameters rendered by
+# `deploy/deploy.sh`.
 #
 # Frontends (`frontends/adk-web/`, `frontends/kagent/`, `frontends/librechat/`)
 # attach to `http://session-router:8090/v1` and are deployed independently via
 # `deploy/deploy.sh --frontend <adk-web|kagent|librechat>`.
 #
 # Expects in the target namespace (`llm-d-agent-substrate` by default):
-#   - Secret `hermes-api-key` (`HERMES_API_KEY`) (required only for Hermes templates)
-#   - ConfigMap `interactive-egress-policy` (`egress-policy.yaml`)
-#   - Namespace label `ate.dev/api-access=true`
-#   - Agent Substrate access policy granting `editor` on `${INTERACTIVE_ATESPACE}`
-#     to `user:system:serviceaccount:<namespace>:session-router`
+#   - Secret `hermes-api-key` (`HERMES_API_KEY`, optional for non-Hermes harnesses)
+#   - ConfigMap `interactive-egress-policy` (`egress-policy.yaml`, required for `CONTROLLER=substrate`)
 #   - SPIFFE ID `spiffe://cluster.local/ns/<namespace>/sa/session-router` on
 #     `atenet-router`'s `--ingress-allowed-spiffe-ids` allowlist
 apiVersion: v1
@@ -74,6 +70,20 @@ spec:
               value: "8090"
             - name: LOCAL_DEMO_MODE
               value: "0"
+            - name: CONTROLLER
+              value: "${CONTROLLER}"
+            - name: AX_SERVER_URL
+              value: "${AX_SERVER_URL}"
+            - name: AX_GATEWAY_NAME
+              value: "${AX_GATEWAY_NAME}"
+            - name: AX_BIN
+              value: "ax"
+            - name: AX_APPLY_CMD
+              value: "${AX_APPLY_CMD}"
+            - name: ACTOR_PORT
+              value: "${ACTOR_PORT}"
+            - name: ROUTER_CONNECT_URL
+              value: "${ROUTER_CONNECT_URL}"
             - name: ATENET_ADDR
               value: "${ATENET_ADDR}"
             - name: ROUTER_CERT_DIR
@@ -86,10 +96,14 @@ spec:
               value: "${INTERACTIVE_ATESPACE}"
             - name: ACTOR_TEMPLATE
               value: "${ACTOR_TEMPLATE}"
+            - name: ACTOR_TEMPLATES
+              value: "${ACTOR_TEMPLATES}"
             - name: EGRESS_POLICY_PATH
-              value: "/etc/session-router/egress-policy.yaml"
+              value: "${EGRESS_POLICY_PATH}"
             - name: HERMES_KEY_FILE
               value: "/var/run/secrets/hermes/HERMES_API_KEY"
+            - name: HERMES_TOOLSETS
+              value: "${HERMES_TOOLSETS}"
             - name: MODEL_NAME
               value: "${MODEL_NAME}"
             - name: INFERENCE_OBJECTIVE
@@ -98,6 +112,10 @@ spec:
               value: "X-Session-Id"
             - name: IDLE_TIMEOUT_SECONDS
               value: "60"
+            - name: WAKE_RETRY_ATTEMPTS
+              value: "${WAKE_RETRY_ATTEMPTS}"
+            - name: WAKE_RETRY_DELAY_SECONDS
+              value: "${WAKE_RETRY_DELAY_SECONDS}"
           readinessProbe:
             httpGet:
               path: /readyz
@@ -165,6 +183,8 @@ spec:
         - name: egress-policy
           configMap:
             name: interactive-egress-policy
+            # Optional so CONTROLLER=ax (which uses AX Gateway) schedules without this ConfigMap.
+            optional: true
 ---
 apiVersion: v1
 kind: Service
