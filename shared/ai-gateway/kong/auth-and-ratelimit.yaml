@@ -3,7 +3,7 @@
 # plugins for Kong AI Gateway in front of llm-d.
 #
 # Plugin execution order (descending priority):
-#   1. bearer-to-apikey (pre-function, priority 1000000) -> copies Bearer token to `apikey`
+#   1. bearer-to-apikey (pre-function, priority 1000000) -> moves Bearer token to `apikey` and strips `Authorization`
 #   2. key-auth (priority 1250) -> validates `apikey` against KongConsumer and strips it
 #   3. rate-limiting (priority 910) -> enforces per-consumer request quota
 #   4. ai-proxy (priority 770) or ai-models-response (request-termination, priority 2)
@@ -21,6 +21,7 @@ config:
         local token = string.match(auth, "^[Bb]earer%s+(.+)$")
         if token and #token > 0 then
           ngx.req.set_header("apikey", token)
+          ngx.req.clear_header("authorization")
         end
       end
 ---
@@ -72,6 +73,8 @@ kind: KongConsumer
 metadata:
   name: llm-d-demo
   namespace: ${AI_GATEWAY_NAMESPACE}
+  annotations:
+    kubernetes.io/ingress.class: kong
 username: llm-d-demo
 credentials:
   - llm-d-demo-apikey
