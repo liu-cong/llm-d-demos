@@ -50,7 +50,7 @@ spec:
             - name: LLM_MODEL
               value: "openai/${MODEL_NAME}"
             - name: LLM_API_KEY
-              value: "dummy"
+              value: "${LLM_API_KEY}"
             - name: ATE_ENV_URL
               value: "${ATE_ENV_URL}"
             - name: ENV_ID

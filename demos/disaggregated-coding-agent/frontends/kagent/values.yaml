@@ -17,7 +17,7 @@ providers:
     model: "${MODEL_NAME}"
     apiKeySecretRef: kagent-openai
     apiKeySecretKey: OPENAI_API_KEY
-    apiKey: "topo2-local-key"
+    apiKey: "${LLM_API_KEY}"
     config:
       apiFormat: chatCompletions
       baseUrl: "${EPP_URL}/v1"

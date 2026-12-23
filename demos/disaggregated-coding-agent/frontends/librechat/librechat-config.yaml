@@ -17,7 +17,7 @@ data:
     endpoints:
       custom:
         - name: "Topology 2 Agent"
-          apiKey: "topo2-local-key"
+          apiKey: "${LLM_API_KEY}"
           baseURL: "${EPP_URL}/v1"
           models:
             default: ["${MODEL_NAME}"]

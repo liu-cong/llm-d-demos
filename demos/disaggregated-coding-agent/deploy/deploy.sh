@@ -3,12 +3,17 @@
 # Idempotent Kubernetes deployment script for the Disaggregated Coding Agent
 # (Topology 2 Part 1: zero custom Go services).
 #
-# Routes inference directly to upstream llm-d EPP (${EPP_URL}/v1) and
-# sandboxed tool calls directly to upstream agent-substrate/env (`ate-env-api`)
-# native Streamable HTTP MCP (${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp).
+# Routes inference to upstream llm-d EPP (default: --ai-gateway none ->
+# ${EPP_URL}/v1) or through an optional symmetric AI Model Gateway
+# (--ai-gateway kong|litellm) and routes sandboxed tool calls directly to
+# upstream agent-substrate/env (`ate-env-api`) native Streamable HTTP MCP
+# (${ATE_ENV_URL}/v1alpha/envs/${ENV_ID}/mcp).
 #
 # Supports:
 #   --frontend <adk-web|kagent|librechat>  Required frontend (no default)
+#   --ai-gateway <none|kong|litellm>       Optional AI Model Gateway in front of llm-d (default: none)
+#   --ai-gateway-namespace <ns>            Namespace for Kong or LiteLLM (default: ai-gateway)
+#   --deploy-ai-gateway                    Also install/render/teardown the selected AI Model Gateway
 #   --dry-run                              Render manifests offline and verify vars
 #   --teardown                             Delete deployed workloads
 #   --skip-build                           Skip adk-web container image build/push
@@ -26,11 +31,14 @@ usage() {
 Usage: deploy/deploy.sh --frontend <adk-web|kagent|librechat> [options]
 
 Options:
-  --frontend <name>   Frontend to deploy/render/teardown (required: adk-web, kagent, librechat)
-  --dry-run           Render manifests offline and verify template variables
-  --teardown          Delete deployed workloads
-  --skip-build        Skip building/pushing the adk-web container image
-  -h, --help          Show this usage message
+  --frontend <name>                 Frontend to deploy/render/teardown (required: adk-web, kagent, librechat)
+  --ai-gateway <none|kong|litellm>  Optional AI Model Gateway in front of llm-d (default: none)
+  --ai-gateway-namespace <ns>       Namespace for Kong or LiteLLM (default: ai-gateway)
+  --deploy-ai-gateway               Also install/render/teardown the selected AI Model Gateway
+  --dry-run                         Render manifests offline and verify template variables
+  --teardown                        Delete deployed workloads
+  --skip-build                      Skip building/pushing the adk-web container image
+  -h, --help                        Show this usage message
 EOF
 }
 
@@ -44,7 +52,14 @@ ENV_ID="${ENV_ID:-topo2-sandbox}"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 FRONTEND="${FRONTEND:-}"
 
-EPP_URL="${EPP_URL:-http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80}"
+LLMD_NAMESPACE="${LLMD_NAMESPACE:-llm-d-agent-substrate}"
+AI_GATEWAY="${AI_GATEWAY:-none}"
+AI_GATEWAY_NAMESPACE="${AI_GATEWAY_NAMESPACE:-ai-gateway}"
+DEPLOY_AI_GATEWAY="${DEPLOY_AI_GATEWAY:-false}"
+AI_GATEWAY_API_KEY="$(trim_ws "${AI_GATEWAY_API_KEY:-}")"
+LLM_API_KEY="$(trim_ws "${LLM_API_KEY:-}")"
+
+EPP_URL="${EPP_URL:-}"
 ATE_ENV_URL="${ATE_ENV_URL:-http://ate-env-api.ate-env.svc.cluster.local:7777}"
 
 normalize_image_registry "your-registry.example.com/your-project/llmd-demos"
@@ -74,6 +89,28 @@ while [[ $# -gt 0 ]]; do
       SKIP_BUILD="true"
       shift
       ;;
+    --deploy-ai-gateway)
+      DEPLOY_AI_GATEWAY="true"
+      shift
+      ;;
+    --ai-gateway)
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
+        echo "ERROR: --ai-gateway requires a value (none|kong|litellm)" >&2
+        usage >&2
+        exit 1
+      fi
+      AI_GATEWAY="$2"
+      shift 2
+      ;;
+    --ai-gateway-namespace)
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
+        echo "ERROR: --ai-gateway-namespace requires a non-empty namespace" >&2
+        usage >&2
+        exit 1
+      fi
+      AI_GATEWAY_NAMESPACE="$2"
+      shift 2
+      ;;
     --frontend)
       if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
         echo "ERROR: --frontend requires a value (adk-web|kagent|librechat)" >&2
@@ -95,13 +132,53 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "$(trim_ws "${DEPLOY_AI_GATEWAY}")" in
+  true|1|yes)
+    DEPLOY_AI_GATEWAY="true"
+    ;;
+  ""|false|0|no)
+    DEPLOY_AI_GATEWAY="false"
+    ;;
+  *)
+    echo "ERROR: invalid DEPLOY_AI_GATEWAY '${DEPLOY_AI_GATEWAY}' (expected true|false)" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
 require_frontend "${FRONTEND}" usage
+validate_ai_gateway "${AI_GATEWAY}" usage
+
+if [[ "${DEPLOY_AI_GATEWAY}" == "true" && "${AI_GATEWAY}" == "none" ]]; then
+  echo "ERROR: --deploy-ai-gateway requires --ai-gateway <kong|litellm>" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ "${AI_GATEWAY}" != "none" || -z "$(trim_ws "${EPP_URL}")" ]]; then
+  EPP_V1_URL="$(ai_gateway_upstream_url "${AI_GATEWAY}" "${AI_GATEWAY_NAMESPACE}" "${LLMD_NAMESPACE}")"
+  EPP_URL="${EPP_V1_URL%/v1}"
+else
+  EPP_URL="${EPP_URL%/}"
+  EPP_URL="${EPP_URL%/v1}"
+fi
+
+HAS_EXPLICIT_API_KEY="false"
+if [[ -n "${AI_GATEWAY_API_KEY}" ]]; then
+  LLM_API_KEY="${AI_GATEWAY_API_KEY}"
+  HAS_EXPLICIT_API_KEY="true"
+elif [[ -n "${LLM_API_KEY}" ]]; then
+  HAS_EXPLICIT_API_KEY="true"
+else
+  LLM_API_KEY="topo2-local-key"
+fi
 
 export NAMESPACE ADK_NAMESPACE KAGENT_NAMESPACE KAGENT_HARNESS_NAME ENV_ID MODEL_NAME
+export LLMD_NAMESPACE AI_GATEWAY AI_GATEWAY_NAMESPACE AI_GATEWAY_API_KEY LLM_API_KEY
 export EPP_URL ATE_ENV_URL ADK_WEB_IMAGE
 export APP_PART_OF LIBRECHAT_CONFIG_MAP LIBRECHAT_IMAGE MONGODB_IMAGE LIBRECHAT_DOMAIN_CLIENT LIBRECHAT_DOMAIN_SERVER
 
-VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${KAGENT_HARNESS_NAME} ${ENV_ID} ${MODEL_NAME} ${EPP_URL} ${ATE_ENV_URL} ${ADK_WEB_IMAGE} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
+VARS='${NAMESPACE} ${ADK_NAMESPACE} ${KAGENT_NAMESPACE} ${KAGENT_HARNESS_NAME} ${ENV_ID} ${MODEL_NAME} ${EPP_URL} ${ATE_ENV_URL} ${ADK_WEB_IMAGE} ${LLM_API_KEY} ${APP_PART_OF} ${LIBRECHAT_CONFIG_MAP} ${LIBRECHAT_IMAGE} ${MONGODB_IMAGE} ${LIBRECHAT_DOMAIN_CLIENT} ${LIBRECHAT_DOMAIN_SERVER}'
 
 BASE_MANIFESTS=(
   "${SCRIPT_DIR}/00-namespace.yaml"
@@ -110,6 +187,16 @@ SHARED_LIBRECHAT_BASE="${REPO_ROOT}/shared/frontends/librechat/base.yaml"
 SHARED_KAGENT_VALUES="${REPO_ROOT}/shared/frontends/kagent/values-base.yaml"
 
 if [[ "${MODE}" == "dry-run" ]]; then
+  if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+    printf '%s\n' "---" "# Rendered: shared/ai-gateway/${AI_GATEWAY}"
+    deploy_ai_gateway \
+      --gateway "${AI_GATEWAY}" \
+      --namespace "${AI_GATEWAY_NAMESPACE}" \
+      --llmd-namespace "${LLMD_NAMESPACE}" \
+      --model "${MODEL_NAME}" \
+      --api-key "${LLM_API_KEY}" \
+      --dry-run
+  fi
   for m in "${BASE_MANIFESTS[@]}"; do
     printf '%s\n' "---" "# Rendered: $(basename "${m}")"
     render_template "${m}" "${VARS}"
@@ -162,7 +249,29 @@ if [[ "${MODE}" == "teardown" ]]; then
   for m in "${BASE_MANIFESTS[@]}"; do
     render_template "${m}" "${VARS}" | "${KCTL[@]}" delete --ignore-not-found=true -f -
   done
+  if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+    teardown_ai_gateway \
+      --gateway "${AI_GATEWAY}" \
+      --namespace "${AI_GATEWAY_NAMESPACE}" \
+      --llmd-namespace "${LLMD_NAMESPACE}" \
+      --model "${MODEL_NAME}" \
+      --kube-context "${KUBE_CONTEXT}"
+  fi
   exit 0
+fi
+
+if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+  echo "==> Deploying AI Model Gateway (${AI_GATEWAY}) in namespace ${AI_GATEWAY_NAMESPACE}..."
+  deploy_ai_gateway \
+    --gateway "${AI_GATEWAY}" \
+    --namespace "${AI_GATEWAY_NAMESPACE}" \
+    --llmd-namespace "${LLMD_NAMESPACE}" \
+    --model "${MODEL_NAME}" \
+    --api-key "${AI_GATEWAY_API_KEY}" \
+    --db-password "${LITELLM_DB_PASSWORD:-}" \
+    --kube-context "${KUBE_CONTEXT}"
+elif [[ "${AI_GATEWAY}" != "none" && "${HAS_EXPLICIT_API_KEY}" != "true" ]]; then
+  echo "WARNING: --ai-gateway ${AI_GATEWAY} selected without AI_GATEWAY_API_KEY; set AI_GATEWAY_API_KEY so ${FRONTEND} authenticates with ${AI_GATEWAY}." >&2
 fi
 
 if [[ "${FRONTEND}" == "adk-web" && "${SKIP_BUILD}" != "true" ]]; then
