@@ -52,7 +52,7 @@ kill "${PF_PID}"
 
 ## Header & Auth Behavior
 
-- **OpenAI Bearer symmetry:** `KongPlugin/bearer-to-apikey` copies `Authorization: Bearer <key>` into `apikey` before `key-auth` runs. Clients can pass either `Authorization: Bearer <key>` or `apikey: <key>`.
+- **OpenAI Bearer symmetry:** `KongPlugin/bearer-to-apikey` moves `Authorization: Bearer <key>` into `apikey` and strips `Authorization` before `key-auth` runs, preventing gateway credentials from leaking upstream. Clients can pass either `Authorization: Bearer <key>` or `apikey: <key>`.
 - **Session & routing headers:** Kong forwards `X-Session-Id`, `X-Agent-Session-Id`, and `x-llm-d-inference-objective` to `agent-substrate-epp` unchanged while `hide_credentials: true` strips `apikey`.
 
 ## Teardown
