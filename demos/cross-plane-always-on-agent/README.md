@@ -9,13 +9,17 @@ Delta overlay on [`demos/always-on-sandboxed-agent/`](../always-on-sandboxed-age
 ## Overview
 
 - **What it adds on top of Part 1 (`../always-on-sandboxed-agent/`):**
-  - **Single-Container `xplane` CPO (`deploy/02-cpo.yaml`):** Runs directly in front of upstream `guides/agent-substrate/router` (`--infer-url=http://agent-substrate-epp.${LLMD_NAMESPACE}.svc.cluster.local:80`) with `--actor-backend=ateapi-grpc` (no `ateapi-http-bridge` sidecar), `--prewarm-mode=frame1` (streaming SSE Frame-1 wake with automatic demand-wake fallback for non-streaming calls), `--unconditional-suspend` (no `router-predictor-proxy` required by default), `--in-actor-replay=true` (idempotent `X-Agent-Call-Id` response replay with zero duplicate LLM calls), and split suspend/resume circuit breakers exempting transient `ResourceExhausted` pool-full errors on `ResumeActor`.
+  - **Single-Container `xplane` CPO (`deploy/02-cpo.yaml`):** Runs directly in front of upstream `guides/agent-substrate/router` (`--infer-url=http://agent-substrate-epp.${LLMD_NAMESPACE}.svc.cluster.local:80`) or an optional symmetric AI Model Gateway (**Kong AI Gateway** via `--ai-gateway kong` or **LiteLLM Proxy** via `--ai-gateway litellm`) with `--actor-backend=ateapi-grpc` (no `ateapi-http-bridge` sidecar), `--prewarm-mode=frame1` (streaming SSE Frame-1 wake with automatic demand-wake fallback for non-streaming calls), `--unconditional-suspend` (no `router-predictor-proxy` required by default), `--in-actor-replay=true` (idempotent `X-Agent-Call-Id` response replay with zero duplicate LLM calls), and split suspend/resume circuit breakers exempting transient `ResourceExhausted` pool-full errors on `ResumeActor`.
+  - **Optional Symmetric AI Model Gateway (`--ai-gateway none|kong|litellm`):** Layers **Kong AI Gateway** (`kong-gateway-proxy:80`) or **LiteLLM Proxy** (`litellm:4000`) between `xplane` (or optional `router-predictor-proxy`) and `llm-d` (`agent-substrate-epp:80`) for API key auth, virtual keys, rate limiting, and token accounting while keeping sandboxed actors pinned to `cpo:8085` and forwarding `Authorization: Bearer <key>`, `X-Session-Id`, and `x-llm-d-inference-objective`.
   - **In-Actor Retry Hook (`actor-shim/`):** `cpo_retry_hook.py` and `sitecustomize.py` stamp deterministic `X-Agent-Call-Id` headers and replay transparently after mid-LLM suspend disconnects or `503 X-CPO-Suspended: true`, with a `socket.gethostname()` actor-name fallback when `ACTOR_NAME`/`HOSTNAME` env vars are unset (as in AX gVisor pods).
   - **Optional Router Predictor Proxy (`router-plugin/`, `deploy/01-router-predictor.yaml`):** Opt-in via `--with-router-predictor` (`ENABLE_ROUTER_PREDICTOR=1`) for experiments evaluating TraceLab-calibrated `PreRequest` / `ResponseComplete` advisory hooks (`../../shared/go/tracelab`) and explicit `SessionControlAPI` KV offload/prewarm hints.
   - **Live Benchmarks, Offline Ablation & Telemetry (`bench/`, `deploy/observability/`):** 6-cell live GKE H100 fixed-capacity sweep (`Baseline` vs. `Cross-Plane Optimization` at `Concurrency = 4, 8, 12`), complementary 100-session TraceLab `v0.0.2` offline ablation, and combined Grafana dashboard.
 - **Deep dive:** [docs/tech_report.md](docs/tech_report.md)
 - **Upstream guides & prerequisites:**
   - [Shared Upstream Prerequisites](../../shared/docs/upstream-prerequisites.md)
+  - [Shared AI Model Gateway Guide (Kong & LiteLLM)](../../shared/docs/ai-gateway-guide.md)
+  - [Upstream `llm-d` Kong AI Gateway Integration](https://llm-d.ai/docs/operations/integrations/kong)
+  - [Upstream `llm-d` LiteLLM Proxy Integration](https://llm-d.ai/docs/operations/integrations/litellm)
   - [Agent Substrate Guide](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate) ([modelserver](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/modelserver), [router](https://github.com/llm-d/llm-d/tree/main/guides/agent-substrate/router))
   - [Agent Substrate Control Plane (`agent-substrate/substrate`)](https://github.com/agent-substrate/substrate) and [GKE Substrate Setup (`ai-on-gke/substrate-gke`)](https://github.com/ai-on-gke/substrate-gke)
   - [AX (`google/ax`)](https://github.com/google/ax)
@@ -36,12 +40,14 @@ Delta overlay on [`demos/always-on-sandboxed-agent/`](../always-on-sandboxed-age
 | `deploy/02-cpo.yaml` | Single-container Phase 2 `xplane` CPO ServiceAccount, Deployment (`ateapi-grpc`, `frame1`, `--unconditional-suspend`), and Service | Part 2 overlay |
 | `deploy/01-router-predictor.yaml` | Optional `router-predictor-proxy` Deployment and Service (`--with-router-predictor`, mounts `ConfigMap/tracelab-replay-dataset`) | Part 2 overlay (optional) |
 | `deploy/ax/` | AX mode (`CONTROLLER=ax`): `cpo-egress` Gateway (`gateway-cpo-egress.yaml.tmpl`) and symmetric `hermes-ax` / `opencode-ax` ActorTemplate (`actor-template-cpo-ax.yaml.tmpl`) | Controller (ax) |
-| `deploy/deploy.sh` | Layered installer (`--base-dir`, `--frontend`, `--controller substrate\|ax`, `--with-base`, `--overlay-only`, `--with-router-predictor`, `--dry-run`, `--teardown`) | Part 2 overlay |
+| `deploy/deploy.sh` | Layered installer (`--base-dir`, `--frontend`, `--controller substrate\|ax`, `--ai-gateway none\|kong\|litellm`, `--ai-gateway-namespace`, `--deploy-ai-gateway`, `--with-base`, `--overlay-only`, `--with-router-predictor`, `--dry-run`, `--teardown`) | Part 2 overlay |
 | `deploy/observability/` | Combined cross-plane Grafana dashboard (`grafana-cross-plane-dashboard.json`) | Part 2 overlay |
 | `router-plugin/` | Optional Go `router-predictor-proxy` (`predictor.go`, `epp_plugin.go`, `predictor_test.go`, `Dockerfile`) | Part 2 overlay (optional) |
 | `bench/` | Live GKE capacity sweep, E2E CPO bench, TraceLab ablation, chart scripts, and JSON results | Benchmarks & docs |
 | `docs/` | Technical report (`tech_report.md`) and canonical PNG figures (`docs/images/`) | Benchmarks & docs |
-| `../../shared/deploy/lib.sh` | Shared `require_frontend`, `render_template`, `sync_tracelab_configmap`, and `normalize_image_registry` helpers | Shared (../../shared/) |
+| `../../shared/ai-gateway/` | Symmetric [Kong](../../shared/ai-gateway/kong/README.md) and [LiteLLM](../../shared/ai-gateway/litellm/README.md) AI Model Gateway manifests for `llm-d` | Shared (../../shared/) |
+| `../../shared/deploy/lib.sh` | Shared `require_frontend`, `render_template`, `sync_tracelab_configmap`, `normalize_image_registry`, `validate_ai_gateway`, `ai_gateway_upstream_url`, `deploy_ai_gateway`, and `teardown_ai_gateway` helpers | Shared (../../shared/) |
+| `../../shared/docs/ai-gateway-guide.md` | Shared integration guide for Kong AI Gateway and LiteLLM Proxy in front of `llm-d` | Shared (../../shared/) |
 | `../../shared/docs/upstream-prerequisites.md` | Canonical checklist for upstream `llm-d`, `substrate`, and `substrate-gke` | Shared (../../shared/) |
 | `../../shared/go/tracelab/` | Pure-stdlib Go 1.23 TraceLab JSONL loader, train/test split, analytical model, and tool classifier | Shared (../../shared/) |
 
@@ -97,19 +103,21 @@ The default manifests in `deploy/` layer a single-container `xplane` CPO (`deplo
 
 ### Deploy & Reproduce
 
-When invoking Part 1 (`--with-base` or `deploy` without `--overlay-only`), `FRONTEND` is required (`adk-web`, `kagent`, or `librechat`, with no default). Pass `CONTROLLER=ax` (or `--controller ax`) for the AX (`google/ax`) Task/Gateway control plane, or leave the default `CONTROLLER=substrate` for direct Agent Substrate:
+When invoking Part 1 (`--with-base` or `deploy` without `--overlay-only`), `FRONTEND` is required (`adk-web`, `kagent`, or `librechat`, with no default). Pass `CONTROLLER=ax` (or `--controller ax`) for the AX (`google/ax`) Task/Gateway control plane, or leave the default `CONTROLLER=substrate` for direct Agent Substrate. Pass `AI_GATEWAY=kong` or `AI_GATEWAY=litellm` (default: `none`) to route `xplane` CPO upstream through a symmetric AI Model Gateway in front of `llm-d`:
 
 ```bash
 # Preview Part 2 cross-plane manifests standalone (single-container xplane, 3 K8s objects)
 ./deploy/deploy.sh --dry-run
 ./deploy/deploy.sh --controller ax --dry-run
+./deploy/deploy.sh --ai-gateway kong --dry-run
+./deploy/deploy.sh --ai-gateway litellm --dry-run
 
 # Preview optional router-predictor-proxy layered in (5 K8s objects)
 ./deploy/deploy.sh --with-router-predictor --dry-run
 
 # Preview full stacked Part 1 + Part 2 manifests (explicit --frontend required)
 ./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller substrate --dry-run
-./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller ax --dry-run
+./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller ax --ai-gateway kong --dry-run
 
 # Deploy Part 1 base (adk-web | kagent | librechat) + Part 2 overlay
 export IMAGE_REGISTRY="your-registry.example.com/your-project/llmd-demos"
@@ -117,11 +125,15 @@ export NAMESPACE="llm-d-agent-substrate"
 make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web CONTROLLER=substrate
 # Or with AX Task/Gateway lifecycle (wires AX_GATEWAY_NAME=cpo-egress on session-router):
 make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web CONTROLLER=ax
+# Or with Kong AI Gateway or LiteLLM Proxy in front of llm-d (set AI_GATEWAY_API_KEY and, for LiteLLM, LITELLM_DB_PASSWORD):
+export AI_GATEWAY_API_KEY="$(openssl rand -hex 24)"
+make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web CONTROLLER=substrate AI_GATEWAY=kong DEPLOY_AI_GATEWAY=true
+# make -C demos/cross-plane-always-on-agent deploy FRONTEND=adk-web CONTROLLER=substrate AI_GATEWAY=litellm DEPLOY_AI_GATEWAY=true
 
 # Or layer ONLY Part 2 onto an already-running Part 1 namespace (no FRONTEND needed)
 make -C demos/cross-plane-always-on-agent deploy-overlay CONTROLLER=substrate
 # With AX, --overlay-only also updates deployment/session-router with AX_GATEWAY_NAME=cpo-egress:
-make -C demos/cross-plane-always-on-agent deploy-overlay CONTROLLER=ax
+make -C demos/cross-plane-always-on-agent deploy-overlay CONTROLLER=ax AI_GATEWAY=kong
 
 # Optional: reproduce the live fixed-capacity sweep (inside cluster bench-driver)
 make -C demos/cross-plane-always-on-agent benchmark
@@ -133,6 +145,14 @@ uv run --with matplotlib --with numpy python3 bench/generate_live_gke_charts.py
 DATASET_PATH=/path/to/replay_sessions.jsonl python3 bench/run_tracelab_ablation.py
 uv run --with matplotlib python3 bench/generate_charts.py
 ```
+
+### Optional AI Model Gateway (`--ai-gateway kong|litellm`)
+
+For multi-tenant API key authentication, virtual keys, rate limiting, and token accounting in front of `llm-d`, enable either **Kong AI Gateway** ([upstream guide](https://llm-d.ai/docs/operations/integrations/kong)) or **LiteLLM Proxy** ([upstream guide](https://llm-d.ai/docs/operations/integrations/litellm)) symmetrically via `--ai-gateway <none|kong|litellm>` (see [`../../shared/docs/ai-gateway-guide.md`](../../shared/docs/ai-gateway-guide.md)):
+
+- **Traffic path:** `Sandbox -> xplane CPO (:8085) -> [optional router-predictor-proxy (:8086)] -> AI Model Gateway (Kong :80 or LiteLLM :4000) -> llm-d (agent-substrate-epp:80)`.
+- **Actor pinning preserved:** Sandboxed actors keep `MODEL_BASE_URL=http://cpo.${NAMESPACE}.svc.cluster.local:8085/v1` and `AX_GATEWAY_NAME=cpo-egress` (in AX mode) so mid-LLM suspend/replay continues to terminate at `cpo:8085`. Only `cpo` (or optional `router-predictor-proxy`) shifts its upstream target to `kong-gateway-proxy.<ai-gateway-namespace>.svc.cluster.local:80` or `litellm.<ai-gateway-namespace>.svc.cluster.local:4000`.
+- **Credential passthrough:** Set `AI_GATEWAY_API_KEY` (and `LITELLM_DB_PASSWORD` for LiteLLM when deploying via `--deploy-ai-gateway`). `deploy/deploy.sh` syncs `Secret/ai-gateway-api-key` in `${NAMESPACE}` for `session-router`, and `deploy/ax/actor-template-cpo-ax.yaml.tmpl` wires `OPENAI_API_KEY` and `AI_GATEWAY_API_KEY`. Both `actor-shim/cpo_retry_hook.py` and `xplane` (plus optional `router-predictor-proxy`) forward `Authorization: Bearer <key>` verbatim to the AI Model Gateway.
 
 ### AX (`google/ax`) Mode (`CONTROLLER=ax`)
 
@@ -153,10 +173,12 @@ Part 2 supports Part 1's `CONTROLLER=ax` mode symmetrically for both **Hermes** 
    envsubst < demos/cross-plane-always-on-agent/deploy/ax/gateway-cpo-egress.yaml.tmpl | ax apply -f -
    ```
 
-3. **Create the CPO-wired AX `ActorTemplate`** (`deploy/ax/actor-template-cpo-ax.yaml.tmpl`, setting `MODEL_BASE_URL=http://cpo.${NAMESPACE}.svc.cluster.local:8085/v1`, `CPO_RETRY_ENABLED=true`, `PYTHONPATH=/opt/cpo-shim`, and mounting `/opt/cpo-shim` alongside `/opt/ax`):
+3. **Create the CPO-wired AX `ActorTemplate`** (`deploy/ax/actor-template-cpo-ax.yaml.tmpl`, setting `MODEL_BASE_URL=http://cpo.${NAMESPACE}.svc.cluster.local:8085/v1`, `OPENAI_API_KEY`/`AI_GATEWAY_API_KEY`, `CPO_RETRY_ENABLED=true`, `PYTHONPATH=/opt/cpo-shim`, and mounting `/opt/cpo-shim` alongside `/opt/ax`):
 
    ```bash
    # Set HARNESS_WORKLOAD=hermes ACTOR_TEMPLATE=hermes-ax OR HARNESS_WORKLOAD=opencode ACTOR_TEMPLATE=opencode-ax
+   # Set AI_GATEWAY_API_KEY=none when AI_GATEWAY=none, or your Kong/LiteLLM key when AI_GATEWAY=kong|litellm
+   export AI_GATEWAY_API_KEY="${AI_GATEWAY_API_KEY:-none}"
    envsubst < demos/cross-plane-always-on-agent/deploy/ax/actor-template-cpo-ax.yaml.tmpl | kubectl ate create actor-template -f -
    ```
 
@@ -167,10 +189,11 @@ Import `deploy/observability/grafana-cross-plane-dashboard.json` into Grafana (*
 ## Architecture
 
 1. **Part 1 Interactive Front Door (`../always-on-sandboxed-agent/`):** Symmetric frontends (**Google ADK Web**, **kagent**, or **LibreChat (MIT)**), headless `session-router` (`CONTROLLER=substrate` or `CONTROLLER=ax` with `AX_GATEWAY_NAME=cpo-egress`), Agent Substrate SPIFFE mTLS ingress, and `IdleSuspender`.
-2. **Single-Container Cross-Plane Orchestrator (`xplane`, `deploy/02-cpo.yaml`):** Phase 2 Topology 1 replay orchestrator sitting directly in front of `agent-substrate-epp:80` (no `router-predictor-proxy` and no `ateapi-http-bridge` sidecar). Calls Agent Substrate `SuspendActor`/`ResumeActor` over direct TLS/mTLS gRPC (`--actor-backend=ateapi-grpc`), triggers Frame-1 streaming SSE wake (`--prewarm-mode=frame1`, automatically falling back to demand wake for `stream: false`), suspends unconditionally during LLM waits (`--unconditional-suspend --in-actor-replay=true`), and isolates suspend/resume circuit breakers so transient `ResourceExhausted` responses on `ResumeActor` never disable `SuspendActor`.
+2. **Single-Container Cross-Plane Orchestrator (`xplane`, `deploy/02-cpo.yaml`):** Phase 2 Topology 1 replay orchestrator sitting in front of `agent-substrate-epp:80` (or the optional AI Model Gateway when `--ai-gateway kong|litellm` is enabled; no `router-predictor-proxy` and no `ateapi-http-bridge` sidecar by default). Calls Agent Substrate `SuspendActor`/`ResumeActor` over direct TLS/mTLS gRPC (`--actor-backend=ateapi-grpc`), triggers Frame-1 streaming SSE wake (`--prewarm-mode=frame1`, automatically falling back to demand wake for `stream: false`), suspends unconditionally during LLM waits (`--unconditional-suspend --in-actor-replay=true`), relays `Authorization: Bearer <key>` verbatim, and isolates suspend/resume circuit breakers so transient `ResourceExhausted` responses on `ResumeActor` never disable `SuspendActor`.
    - **Dual-controller nuance in AX mode (`CONTROLLER=ax`):** `session-router` uses AX `Task` / `Gateway` (`cpo-egress`) for session creation and idle suspension, while `xplane` calls Agent Substrate `SuspendActor`/`ResumeActor` directly underneath AX over `ateapi-grpc` on the mid-LLM hot path for sub-100 ms suspend/resume latency.
 3. **In-Actor Retry Hook (`actor-shim/cpo_retry_hook.py`, `actor-shim/sitecustomize.py`):** Thin `httpx`/`aiohttp` transport wrapper inside unmodified coding harnesses (`hermes` / `hermes-ax` and `opencode` / `opencode-ax`) that resolves the actor identity from `ACTOR_NAME`, `HOSTNAME`, or `socket.gethostname()`, stamps deterministic `X-Agent-Call-Id` headers, and replays transparently after mid-LLM suspend disconnects or `503 X-CPO-Suspended: true`.
-4. **Optional Router Predictor Proxy (`router-plugin/`, `--with-router-predictor`):** Standalone Go proxy implementing TraceLab-calibrated `PreRequest` / `ResponseComplete` hooks and `SessionControlAPI` KV offload/prewarm for offline/experimental comparisons.
+4. **Optional AI Model Gateway (`Kong` or `LiteLLM`, `--ai-gateway kong|litellm`):** Sits between `xplane` (or optional `router-predictor-proxy`) and `llm-d` (`agent-substrate-epp:80`) to enforce API key authentication, virtual keys, RPM/TPM rate limiting, and token accounting while forwarding `X-Session-Id` and `x-llm-d-inference-objective`.
+5. **Optional Router Predictor Proxy (`router-plugin/`, `--with-router-predictor`):** Standalone Go proxy implementing TraceLab-calibrated `PreRequest` / `ResponseComplete` hooks and `SessionControlAPI` KV offload/prewarm for offline/experimental comparisons.
 
 ![Single-Actor Mid-LLM Suspension, Replay, and Mid-Tool KV Offload Sequence](docs/images/mid_llm_suspend_sequence.png)
 
@@ -180,9 +203,11 @@ Remove the Part 2 cross-plane workloads (`cpo`, plus optional `router-predictor-
 
 ```bash
 make -C demos/cross-plane-always-on-agent teardown
+# Include AI_GATEWAY=<kong|litellm> DEPLOY_AI_GATEWAY=true to also remove the AI Model Gateway:
+# make -C demos/cross-plane-always-on-agent teardown AI_GATEWAY=kong DEPLOY_AI_GATEWAY=true
 
-# To also tear down Part 1 base workloads (requires --frontend; optional --controller):
-./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller <substrate|ax> --teardown
+# To also tear down Part 1 base workloads (requires --frontend; optional --controller, --ai-gateway):
+./deploy/deploy.sh --base-dir ../always-on-sandboxed-agent --with-base --frontend adk-web --controller <substrate|ax> --ai-gateway <none|kong|litellm> --teardown
 ```
 
 If using `CONTROLLER=ax` with `--overlay-only` teardown while keeping Part 1 running, restore `session-router` to Part 1's `llmd-egress` Gateway (`kubectl -n "${NAMESPACE}" set env deployment/session-router AX_GATEWAY_NAME=llmd-egress`) and delete the `cpo-egress` Gateway (`ax delete gateway cpo-egress -a "${INTERACTIVE_ATESPACE}"`).

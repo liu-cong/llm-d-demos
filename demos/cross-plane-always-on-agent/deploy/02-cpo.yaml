@@ -3,7 +3,9 @@
 #
 # Coordinates mid-LLM sandbox suspension, streaming SSE Frame-1 prewarm, and
 # idempotent response replay keyed by `X-Agent-Call-Id` directly in front of
-# upstream `guides/agent-substrate/router` (`agent-substrate-epp:80`):
+# upstream `guides/agent-substrate/router` (`agent-substrate-epp:80`) or an
+# optional AI Model Gateway (`--ai-gateway kong|litellm`: Kong `:80` or LiteLLM
+# `:4000`, relaying incoming `Authorization: Bearer <key>` headers verbatim):
 #   - Direct gRPC Agent Substrate control plane (`--actor-backend=ateapi-grpc`,
 #     `--ate-endpoint=${ATE_GRPC_ENDPOINT}`, `--ate-token-file=/var/run/ate/token`,
 #     `--ate-ca-file=/var/run/ate/ca.crt`), eliminating the `ateapi-http-bridge` sidecar.
@@ -62,6 +64,9 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+          env:
+            - name: AI_GATEWAY
+              value: "${AI_GATEWAY}"
           args:
             - --addr=:8085
             - --admin-addr=:9090

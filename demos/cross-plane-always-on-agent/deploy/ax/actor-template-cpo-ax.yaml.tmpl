@@ -8,6 +8,9 @@
 # with Part 2 Plane A cross-plane wiring:
 #   - Routes outbound inference through xplane CPO (`MODEL_BASE_URL=http://cpo.${NAMESPACE}.svc.cluster.local:8085/v1`),
 #     paired with `AX_GATEWAY_NAME=cpo-egress` on `session-router` (`deploy/ax/gateway-cpo-egress.yaml.tmpl`)
+#   - Propagates `OPENAI_API_KEY` / `AI_GATEWAY_API_KEY` (set `AI_GATEWAY_API_KEY=none` when
+#     `AI_GATEWAY=none`, or the Kong/LiteLLM API key when `AI_GATEWAY=kong|litellm`) so
+#     `Authorization: Bearer <key>` passes cleanly from actor -> `cpo:8085` -> AI Model Gateway
 #   - Enables the in-actor replay-retry shim (`CPO_RETRY_ENABLED=true`, `PYTHONPATH=/opt/cpo-shim`)
 #   - Mounts the read-only `cpo-shim` OCI image volume (`actor-shim/Dockerfile`, containing
 #     `cpo_retry_hook.py` and `sitecustomize.py`) at `/opt/cpo-shim` alongside `ax-runner` at `/opt/ax`
@@ -42,6 +45,10 @@ containers:
         value: "${ACTOR_API_KEY}"
       - name: MODEL_BASE_URL
         value: "http://cpo.${NAMESPACE}.svc.cluster.local:8085/v1"
+      - name: OPENAI_API_KEY
+        value: "${AI_GATEWAY_API_KEY}"
+      - name: AI_GATEWAY_API_KEY
+        value: "${AI_GATEWAY_API_KEY}"
       - name: CPO_RETRY_ENABLED
         value: "true"
       - name: PYTHONPATH

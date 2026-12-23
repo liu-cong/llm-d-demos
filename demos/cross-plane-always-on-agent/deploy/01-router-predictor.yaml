@@ -8,9 +8,11 @@
 #   - X-Tool-Wait-Estimate-Ms, X-Tool-Predicted-Name, X-KV-Offload-Recommended,
 #     X-KV-Prewarm-Delay-Ms
 #
-# Substitute `${ROUTER_PREDICTOR_IMAGE}` and `${UPSTREAM_LLMD_URL}` before apply.
+# Substitute `${ROUTER_PREDICTOR_IMAGE}`, `${UPSTREAM_LLMD_URL}`, and `${AI_GATEWAY}` before apply.
 # Default `UPSTREAM_LLMD_URL` in `deploy.sh`: `http://agent-substrate-epp.<llmd-namespace>.svc.cluster.local:80`
-# (for default `LLMD_NAMESPACE=llm-d-agent-substrate`, `http://agent-substrate-epp.llm-d-agent-substrate.svc.cluster.local:80` from upstream `llm-d/llm-d` `guides/agent-substrate/router`).
+# (`--ai-gateway none`), `http://kong-gateway-proxy.<ai-gateway-namespace>.svc.cluster.local:80`
+# (`--ai-gateway kong`), or `http://litellm.<ai-gateway-namespace>.svc.cluster.local:4000`
+# (`--ai-gateway litellm`). Incoming `Authorization: Bearer <key>` headers are forwarded verbatim.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,6 +50,8 @@ spec:
           env:
             - name: PORT
               value: "8086"
+            - name: AI_GATEWAY
+              value: "${AI_GATEWAY}"
             - name: UPSTREAM_URL
               value: "${UPSTREAM_LLMD_URL}"
             - name: DATASET_PATH

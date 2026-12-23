@@ -12,8 +12,9 @@
 # symmetric frontends (`adk-web`, `kagent`, `librechat`; no default).
 #
 # Supports `--base-dir <path>`, `--frontend adk-web|kagent|librechat`,
-# `--controller substrate|ax`, `--with-base`, `--overlay-only`,
-# `--with-router-predictor`, `--dry-run`, and `--teardown`.
+# `--controller substrate|ax`, `--ai-gateway none|kong|litellm`,
+# `--ai-gateway-namespace <ns>`, `--deploy-ai-gateway`, `--with-base`,
+# `--overlay-only`, `--with-router-predictor`, `--dry-run`, and `--teardown`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,6 +28,10 @@ BASE_DIR="${BASE_DIR:-${DEMO_DIR}/../always-on-sandboxed-agent}"
 BASE_DIR_EXPLICIT=0
 FRONTEND="${FRONTEND:-}"
 CONTROLLER="${CONTROLLER:-substrate}"
+AI_GATEWAY="${AI_GATEWAY:-none}"
+AI_GATEWAY_NAMESPACE="${AI_GATEWAY_NAMESPACE:-ai-gateway}"
+DEPLOY_AI_GATEWAY="${DEPLOY_AI_GATEWAY:-false}"
+AI_GATEWAY_API_KEY="${AI_GATEWAY_API_KEY:-}"
 WITH_BASE=0
 OVERLAY_ONLY=0
 ENABLE_ROUTER_PREDICTOR="${ENABLE_ROUTER_PREDICTOR:-0}"
@@ -40,15 +45,16 @@ LLMD_NAMESPACE="${LLMD_NAMESPACE:-llm-d-agent-substrate}"
 INTERACTIVE_ATESPACE="${INTERACTIVE_ATESPACE:-agent-hermes-interactive}"
 USER_ACTOR_TEMPLATE="$(trim_ws "${ACTOR_TEMPLATE:-}")"
 USER_AX_GATEWAY_NAME="$(trim_ws "${AX_GATEWAY_NAME:-}")"
+USER_UPSTREAM_LLMD_URL="$(trim_ws "${UPSTREAM_LLMD_URL:-}")"
 MODEL_NAME="${MODEL_NAME:-Qwen/Qwen3-32B}"
 GUIDE_NAME="${GUIDE_NAME:-agent-substrate}"
 
 IMAGE_TAG="${IMAGE_TAG:-latest}"
 
 # Default Phase 2 architecture: single-container xplane talks directly to upstream
-# guides/agent-substrate/router (agent-substrate-epp:80) and Agent Substrate gRPC
+# guides/agent-substrate/router (agent-substrate-epp:80) or the optional AI Model
+# Gateway (kong-gateway-proxy:80 / litellm:4000) and Agent Substrate gRPC
 # (api.ate-system.svc:443) with zero sidecars and zero predictor proxy.
-UPSTREAM_LLMD_URL="${UPSTREAM_LLMD_URL:-http://agent-substrate-epp.${LLMD_NAMESPACE}.svc.cluster.local:80}"
 CPO_ACTOR_BACKEND="${CPO_ACTOR_BACKEND:-ateapi-grpc}"
 ATE_GRPC_ENDPOINT="${ATE_GRPC_ENDPOINT:-api.ate-system.svc:443}"
 ATENET_ADDR="${ATENET_ADDR:-atenet-router.ate-system.svc:443}"
@@ -70,6 +76,12 @@ Options:
   --controller <substrate|ax>       Session router controller (default: substrate). In ax mode,
                                     forwards --controller ax and wires AX_GATEWAY_NAME=cpo-egress
                                     on session-router.
+  --ai-gateway <none|kong|litellm>  Optional AI Model Gateway in front of llm-d (default: none).
+                                    Routes xplane CPO (or optional router-predictor-proxy) upstream
+                                    through Kong (:80) or LiteLLM (:4000) while actors stay pinned
+                                    to cpo:8085.
+  --ai-gateway-namespace <ns>       Namespace for the AI Model Gateway (default: ai-gateway)
+  --deploy-ai-gateway               Also deploy (or tear down) the selected Kong or LiteLLM gateway
   --with-base                       Include Part 1 base manifests in --dry-run or --teardown
   --overlay-only                    In apply mode, skip Part 1 deploy (requires Part 1 running)
   --with-router-predictor           Also deploy optional router-predictor-proxy (01-router-predictor.yaml)
@@ -129,6 +141,28 @@ while [[ $# -gt 0 ]]; do
       CONTROLLER="$2"
       shift 2
       ;;
+    --ai-gateway)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --ai-gateway requires a value (none|kong|litellm)" >&2
+        usage >&2
+        exit 1
+      fi
+      AI_GATEWAY="$2"
+      shift 2
+      ;;
+    --ai-gateway-namespace)
+      if [[ $# -lt 2 || -z "$(trim_ws "${2:-}")" ]]; then
+        echo "ERROR: --ai-gateway-namespace requires a non-empty namespace" >&2
+        usage >&2
+        exit 1
+      fi
+      AI_GATEWAY_NAMESPACE="$2"
+      shift 2
+      ;;
+    --deploy-ai-gateway)
+      DEPLOY_AI_GATEWAY="true"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -151,6 +185,40 @@ elif [[ -n "$(trim_ws "${FRONTEND}")" ]]; then
   require_frontend "${FRONTEND}" usage
 fi
 
+validate_ai_gateway "${AI_GATEWAY}" usage
+AI_GATEWAY_NAMESPACE="$(trim_ws "${AI_GATEWAY_NAMESPACE}")"
+if [[ -z "${AI_GATEWAY_NAMESPACE}" ]]; then
+  echo "ERROR: AI_GATEWAY_NAMESPACE must not be empty" >&2
+  usage >&2
+  exit 1
+fi
+
+DEPLOY_AI_GATEWAY="$(trim_ws "${DEPLOY_AI_GATEWAY}")"
+case "${DEPLOY_AI_GATEWAY}" in
+  true|false)
+    ;;
+  *)
+    echo "ERROR: DEPLOY_AI_GATEWAY must be 'true' or 'false' (got '${DEPLOY_AI_GATEWAY}')" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
+if [[ "${DEPLOY_AI_GATEWAY}" == "true" && "${AI_GATEWAY}" == "none" ]]; then
+  echo "ERROR: --deploy-ai-gateway requires --ai-gateway kong|litellm (got 'none')" >&2
+  usage >&2
+  exit 1
+fi
+
+AI_GATEWAY_UPSTREAM_V1="$(ai_gateway_upstream_url "${AI_GATEWAY}" "${AI_GATEWAY_NAMESPACE}" "${LLMD_NAMESPACE}")"
+if [[ -n "${USER_UPSTREAM_LLMD_URL}" ]]; then
+  UPSTREAM_LLMD_URL="${USER_UPSTREAM_LLMD_URL}"
+else
+  # xplane (--infer-url) and router-predictor-proxy (UPSTREAM_URL) append the
+  # incoming request URI (/v1/chat/completions, /v1/models), so strip trailing /v1.
+  UPSTREAM_LLMD_URL="${AI_GATEWAY_UPSTREAM_V1%/v1}"
+fi
+
 CONTROLLER="$(trim_ws "${CONTROLLER}")"
 case "${CONTROLLER}" in
   substrate)
@@ -168,12 +236,24 @@ case "${CONTROLLER}" in
     ;;
 esac
 
+CPO_ACTOR_MODEL_BASE_URL="http://cpo.${NAMESPACE}.svc.cluster.local:8085/v1"
+
 invoke_base_deploy() {
+  # Keep Part 1 actors pinned to xplane CPO (cpo:8085/v1) and AX_GATEWAY_NAME=cpo-egress
+  # while forwarding AI_GATEWAY so Part 1 session-router injects OPENAI_API_KEY /
+  # AI_GATEWAY_API_KEY into AX tasks. DEPLOY_AI_GATEWAY=false prevents duplicate
+  # gateway deployment/teardown because Part 2 owns the AI gateway lifecycle.
   if [[ "${CONTROLLER}" == "ax" ]]; then
-    AX_GATEWAY_NAME="${AX_GATEWAY_NAME}" ACTOR_TEMPLATE="${ACTOR_TEMPLATE}" \
+    AI_GATEWAY="${AI_GATEWAY}" AI_GATEWAY_NAMESPACE="${AI_GATEWAY_NAMESPACE}" \
+      DEPLOY_AI_GATEWAY="false" AI_GATEWAY_API_KEY="${AI_GATEWAY_API_KEY}" \
+      MODEL_BASE_URL="${CPO_ACTOR_MODEL_BASE_URL}" \
+      AX_GATEWAY_NAME="${AX_GATEWAY_NAME}" ACTOR_TEMPLATE="${ACTOR_TEMPLATE}" \
       "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --controller "${CONTROLLER}" "$@"
   else
-    ACTOR_TEMPLATE="${ACTOR_TEMPLATE}" \
+    AI_GATEWAY="${AI_GATEWAY}" AI_GATEWAY_NAMESPACE="${AI_GATEWAY_NAMESPACE}" \
+      DEPLOY_AI_GATEWAY="false" AI_GATEWAY_API_KEY="${AI_GATEWAY_API_KEY}" \
+      MODEL_BASE_URL="${CPO_ACTOR_MODEL_BASE_URL}" \
+      ACTOR_TEMPLATE="${ACTOR_TEMPLATE}" \
       "${BASE_DIR}/deploy/deploy.sh" --frontend "${FRONTEND}" --controller "${CONTROLLER}" "$@"
   fi
 }
@@ -214,15 +294,25 @@ else
 fi
 
 export NAMESPACE LLMD_NAMESPACE INTERACTIVE_ATESPACE ACTOR_TEMPLATE MODEL_NAME GUIDE_NAME
-export CONTROLLER AX_GATEWAY_NAME
+export CONTROLLER AX_GATEWAY_NAME AI_GATEWAY AI_GATEWAY_NAMESPACE
 export IMAGE_REGISTRY IMAGE_REPO IMAGE_TAG
 export ROUTER_PREDICTOR_IMAGE XPLANE_IMAGE
 export UPSTREAM_LLMD_URL CPO_INFER_URL SESSION_CONTROL_URL CPO_KV_OFFLOAD_ENABLED WAKE_URL_TEMPLATE
 export CPO_ACTOR_BACKEND ATE_GRPC_ENDPOINT ATENET_ADDR
 
-VARS='${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${UPSTREAM_LLMD_URL} ${CPO_INFER_URL} ${SESSION_CONTROL_URL} ${CPO_KV_OFFLOAD_ENABLED} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_GRPC_ENDPOINT} ${INTERACTIVE_ATESPACE}'
+VARS='${AI_GATEWAY} ${ROUTER_PREDICTOR_IMAGE} ${XPLANE_IMAGE} ${UPSTREAM_LLMD_URL} ${CPO_INFER_URL} ${SESSION_CONTROL_URL} ${CPO_KV_OFFLOAD_ENABLED} ${WAKE_URL_TEMPLATE} ${CPO_ACTOR_BACKEND} ${ATE_GRPC_ENDPOINT} ${INTERACTIVE_ATESPACE}'
 
 if [[ "${MODE}" == "dry-run" ]]; then
+  if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+    deploy_ai_gateway \
+      --gateway "${AI_GATEWAY}" \
+      --namespace "${AI_GATEWAY_NAMESPACE}" \
+      --llmd-namespace "${LLMD_NAMESPACE}" \
+      --model "${MODEL_NAME}" \
+      --api-key "${AI_GATEWAY_API_KEY}" \
+      --dry-run
+    echo "---"
+  fi
   if (( WITH_BASE == 1 )); then
     invoke_base_deploy --dry-run
   fi
@@ -245,12 +335,36 @@ if [[ "${MODE}" == "teardown" ]]; then
     echo "==> Removing Part 1 base workloads from ${BASE_DIR} (controller=${CONTROLLER})..."
     invoke_base_deploy --teardown
   fi
+  if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+    teardown_ai_gateway \
+      --gateway "${AI_GATEWAY}" \
+      --namespace "${AI_GATEWAY_NAMESPACE}" \
+      --llmd-namespace "${LLMD_NAMESPACE}" \
+      --model "${MODEL_NAME}"
+  fi
   exit 0
 fi
 
 if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
   echo "ERROR: cannot access namespace '${NAMESPACE}'. Create it or verify cluster auth first." >&2
   exit 1
+fi
+
+if [[ "${DEPLOY_AI_GATEWAY}" == "true" ]]; then
+  require_cmd helm
+  deploy_ai_gateway \
+    --gateway "${AI_GATEWAY}" \
+    --namespace "${AI_GATEWAY_NAMESPACE}" \
+    --llmd-namespace "${LLMD_NAMESPACE}" \
+    --model "${MODEL_NAME}" \
+    --api-key "${AI_GATEWAY_API_KEY}"
+fi
+
+if [[ "${AI_GATEWAY}" != "none" && -n "$(trim_ws "${AI_GATEWAY_API_KEY}")" ]]; then
+  echo "==> Syncing Secret/ai-gateway-api-key in namespace ${NAMESPACE}..."
+  kubectl -n "${NAMESPACE}" create secret generic ai-gateway-api-key \
+    --from-literal=AI_GATEWAY_API_KEY="${AI_GATEWAY_API_KEY}" \
+    --dry-run=client -o yaml | kubectl apply -f -
 fi
 
 if (( OVERLAY_ONLY == 1 )); then
@@ -260,13 +374,16 @@ if (( OVERLAY_ONLY == 1 )); then
     exit 1
   fi
   if [[ "${CONTROLLER}" == "ax" ]]; then
-    echo "==> Wiring AX_GATEWAY_NAME=${AX_GATEWAY_NAME} on deployment/session-router in ${NAMESPACE}..."
-    kubectl -n "${NAMESPACE}" set env deployment/session-router "AX_GATEWAY_NAME=${AX_GATEWAY_NAME}"
+    echo "==> Wiring AX_GATEWAY_NAME=${AX_GATEWAY_NAME}, AI_GATEWAY=${AI_GATEWAY}, MODEL_BASE_URL=${CPO_ACTOR_MODEL_BASE_URL} on deployment/session-router in ${NAMESPACE}..."
+    kubectl -n "${NAMESPACE}" set env deployment/session-router \
+      "AX_GATEWAY_NAME=${AX_GATEWAY_NAME}" \
+      "AI_GATEWAY=${AI_GATEWAY}" \
+      "MODEL_BASE_URL=${CPO_ACTOR_MODEL_BASE_URL}"
     kubectl -n "${NAMESPACE}" rollout status deployment/session-router --timeout=180s
   fi
 else
   require_base_deploy
-  echo "==> Deploying Part 1 base stack from ${BASE_DIR} (frontend=${FRONTEND}, controller=${CONTROLLER})..."
+  echo "==> Deploying Part 1 base stack from ${BASE_DIR} (frontend=${FRONTEND}, controller=${CONTROLLER}, ai-gateway=${AI_GATEWAY})..."
   invoke_base_deploy
 fi
 
@@ -285,11 +402,15 @@ if (( ENABLE_ROUTER_PREDICTOR == 1 )); then
 fi
 kubectl -n "${NAMESPACE}" rollout status deployment/cpo --timeout=120s
 
-echo "==> Cross-plane overlay deployed in ${NAMESPACE} (controller=${CONTROLLER}):"
+echo "==> Cross-plane overlay deployed in ${NAMESPACE} (controller=${CONTROLLER}, ai-gateway=${AI_GATEWAY}):"
 echo "    xplane CPO:            svc/cpo:8085 (data), svc/cpo:9090 (admin)"
 echo "    Upstream inference:    ${CPO_INFER_URL}"
 if (( ENABLE_ROUTER_PREDICTOR == 1 )); then
-  echo "    router-predictor-proxy: svc/router-predictor-proxy:8086 (optional)"
+  echo "    router-predictor-proxy: svc/router-predictor-proxy:8086 -> ${UPSTREAM_LLMD_URL}"
+fi
+if [[ "${AI_GATEWAY}" != "none" ]]; then
+  echo "    AI Model Gateway:      ${AI_GATEWAY} (${UPSTREAM_LLMD_URL})"
+  echo "    Auth passthrough:      actor OPENAI_API_KEY / AI_GATEWAY_API_KEY -> cpo:8085 -> ${AI_GATEWAY}"
 fi
 echo "    Grafana dashboard:     deploy/observability/grafana-cross-plane-dashboard.json"
 if [[ "${CONTROLLER}" == "ax" ]]; then
