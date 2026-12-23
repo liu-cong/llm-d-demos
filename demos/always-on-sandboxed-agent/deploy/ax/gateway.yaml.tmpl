@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# AX Gateway allowing cleartext HTTP egress to the llm-d inference router.
+# Gateways are immutable once created and copied onto each bound Task's
+# Substrate EgressPolicy at task creation.
+#
+# Apply with:
+#   envsubst < deploy/ax/gateway.yaml.tmpl | ax apply -f -
+# (AX v0.4.0; AX builds after google/ax#874 name the verb `create`.)
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: llmd-egress
+  atespace: ${INTERACTIVE_ATESPACE}
+spec:
+  egress:
+    - http:
+        hostnames: ["${LLMD_HOST}"]
+        ports:
+          numbers: [80]
